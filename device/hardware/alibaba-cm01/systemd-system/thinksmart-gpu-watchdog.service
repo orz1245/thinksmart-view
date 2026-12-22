@@ -1,0 +1,7 @@
+[Unit]
+Description=Adreno GPU watchdog (disabled on CM-01 Mali-T860)
+ConditionPathExists=/nonexistent-cm01-disabled
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true

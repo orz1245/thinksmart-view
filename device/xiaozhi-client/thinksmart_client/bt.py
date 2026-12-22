@@ -271,7 +271,7 @@ class Bluetooth:
     async def _start_capture(self, address, source):
         proc = await asyncio.create_subprocess_exec(
             'pw-record', '--target', source, '--rate', str(OUT_RATE), '--channels', '2', '--format', 'f32',
-            '--latency', '20ms', '-P', '{ node.dont-reconnect = true, node.dont-move = true, '
+            '--latency', '80ms', '-P', '{ node.dont-reconnect = true, node.dont-move = true, '
             'node.name = thinksmart-bluetooth, media.name = phone }', '-',
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         if not self.enabled or self.proc is None or self.capture is not None:

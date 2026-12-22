@@ -9030,7 +9030,7 @@ function teardownBg() {
   _studyLocalData = null;
   _museData = null;
   _otaData = null;
-  _otaEdits.clear();
+  if (typeof _otaEdits !== 'undefined' && _otaEdits) _otaEdits.clear();
   _pfData = null;
   _themeStoreData = null;
   _themeRequest++; _themeBusy = false;
@@ -9198,7 +9198,7 @@ async function bootSession() {
     syncWanUi();
     if (s.logged_in) showApp(); else showLogin();
   } catch (e) {
-    if (!loggedIn && !$('loginForm').hidden) return;
+    if (!loggedIn && !$('loginView').hidden && !$('loginForm').hidden) return;
     showConnErr(e.message);
     if (!bootRetryDone) { bootRetryDone = true; setTimeout(() => { if (!loggedIn && !$('connBox').hidden) bootSession(); }, 2500); }
   } finally { $('connRetry').disabled = false; }

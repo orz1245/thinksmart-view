@@ -1,0 +1,7 @@
+[Unit]
+Description=VCNL4200 proximity daemon (disabled on CM-01)
+ConditionPathExists=/nonexistent-cm01-disabled
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true

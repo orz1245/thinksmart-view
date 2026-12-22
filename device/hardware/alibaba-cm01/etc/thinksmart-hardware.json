@@ -1,0 +1,7 @@
+{
+  "model": "alibaba-cm01",
+  "name": "Alibaba CM-01 (RK3399 10.1\" 1920x1200)",
+  "panel": "cm01-mipi-1920x1200",
+  "amp": "tas5805m-pbtl",
+  "mic": "tlv320adc5140"
+}

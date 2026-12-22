@@ -34,7 +34,7 @@ from gi.repository import GLib
 BUS = 'org.bluez'
 AGENT_PATH = '/thinksmart/agent'
 WINDOW = 180          # seconds the "add a phone" window stays open at most
-NAME = 'ThinkSmart View'
+NAME = 'CM-01'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
 TRANSPORT = 'org.bluez.MediaTransport1'

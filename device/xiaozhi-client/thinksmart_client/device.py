@@ -280,7 +280,7 @@ class Keys:
 
     def start(self):
         loop = asyncio.get_running_loop()
-        for name in ('gpio-keys', 'pm8941_resin'):
+        for name in ('gpio-keys', 'adc-keys', 'pm8941_resin'):
             path = input_device(name)
             if not path:
                 log.warning('input device %s not found', name)
@@ -293,7 +293,15 @@ class Keys:
             self._fds.append(fd)
             loop.add_reader(fd, self._read, fd)
             if name == 'gpio-keys':
-                self.mic_on = self._switch(fd, SW_MIC)
+                # Only honor SW_MIC if gpio-keys actually advertises EV_SW (Lenovo slide switch);
+                # boards without a physical mic-mute switch (e.g. CM-01) stay mic_on=True.
+                try:
+                    blocks = Path('/proc/bus/input/devices').read_text().split('\n\n')
+                    has_sw = any('N: Name="gpio-keys"' in b and 'B: SW=' in b for b in blocks)
+                except OSError:
+                    has_sw = False
+                if has_sw:
+                    self.mic_on = self._switch(fd, SW_MIC)
         log.info('keys: %d input devices, mic %s', len(self._fds), 'on' if self.mic_on else 'off')
 
     @staticmethod

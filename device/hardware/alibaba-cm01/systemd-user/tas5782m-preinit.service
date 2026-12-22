@@ -1,0 +1,7 @@
+[Unit]
+Description=TAS5782M warm-up (disabled on CM-01 TAS5805M)
+ConditionPathExists=/nonexistent-cm01-disabled
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true

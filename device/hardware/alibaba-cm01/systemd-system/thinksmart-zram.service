@@ -1,0 +1,7 @@
+[Unit]
+Description=ZRAM setup (disabled on CM-01; Armbian armbian-zram-config manages zram0)
+ConditionPathExists=/nonexistent-cm01-disabled
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true

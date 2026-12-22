@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+"""Bridge CM-01 built-in TLV320ADC5140 microphone array into PipeWire as virtual sources.
+
+  thinksmart_mic          mono, CH1 analog mic (default source)
+  thinksmart_mic_stereo   dual-mono stereo copy of CH1 for stereo consumers
+"""
+import warnings
+with warnings.catch_warnings():
+    warnings.filterwarnings('ignore', category=DeprecationWarning)
+    import audioop
+import errno
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+
+RUN = os.environ['XDG_RUNTIME_DIR']
+CHUNK = 3840  # 20 ms of 48 kHz stereo S16
+FRAME = 4     # one stereo S16 frame
+GONE_SECONDS = 5
+F_SETPIPE_SZ = 1031
+STDOUT_PIPE_BYTES = 1048576
+FIFO_PIPE_BYTES = 262144
+MAX_ARECORD_RESPAWNS = 5
+FAST_RETRY_DELAY = 0.25
+BACKOFF_BASE_SECONDS = 5.0
+BACKOFF_MAX_SECONDS = 300.0
+HEALTHY_RESET_SECONDS = 30.0
+HEALTHY_RESET_BYTES = int(CHUNK * (HEALTHY_RESET_SECONDS / 0.02))
+
+
+def next_retry_delay(consec_failures: int) -> float:
+    if consec_failures <= MAX_ARECORD_RESPAWNS:
+        return FAST_RETRY_DELAY
+    exp = consec_failures - MAX_ARECORD_RESPAWNS - 1
+    return min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * (2 ** min(exp, 10)))
+
+
+def _try_enlarge_pipe(fd, size):
+    try:
+        fcntl.fcntl(fd, F_SETPIPE_SZ, size)
+    except OSError:
+        pass
+
+
+def pactl(*args):
+    try:
+        return subprocess.run(
+            ['pactl', *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5
+        ).returncode
+    except subprocess.TimeoutExpired:
+        return 1
+
+
+class PipeSource:
+    def __init__(self, name, fifo, channels, description):
+        self.fifo, self.fd, self.retry_at = os.path.join(RUN, fifo), None, 0.0
+        self.was_open, self.gone_since = False, None
+        self.skip_full = 0
+        try:
+            os.unlink(self.fifo)
+        except FileNotFoundError:
+            pass
+        if pactl('load-module', 'module-pipe-source', f'source_name={name}', f'file={self.fifo}',
+                 'format=s16le', 'rate=48000', f'channels={channels}',
+                 f"source_properties='device.description=\"{description}\"'") != 0:
+            sys.exit(f'could not load module-pipe-source {name}')
+
+    def close(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+    def write(self, data):
+        now = time.monotonic()
+        if self.fd is None and now >= self.retry_at:
+            self.retry_at = now + 1
+            try:
+                self.fd = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
+                _try_enlarge_pipe(self.fd, FIFO_PIPE_BYTES)
+                self.was_open, self.gone_since = True, None
+            except OSError as e:
+                if e.errno not in (errno.ENXIO, errno.ENOENT):
+                    raise
+                if self.was_open:
+                    self.gone_since = self.gone_since or now
+                    if now - self.gone_since >= GONE_SECONDS:
+                        sys.exit(f'{self.fifo}: no reader for {GONE_SECONDS} s, source gone')
+        if self.fd is None:
+            return
+        if self.skip_full > 0:
+            self.skip_full -= 1
+            return
+        try:
+            os.write(self.fd, data)
+            self.skip_full = 0
+        except BlockingIOError:
+            self.skip_full = 4
+        except BrokenPipeError:
+            os.close(self.fd)
+            self.fd = None
+            self.skip_full = 0
+
+
+def wait_for_speaker(timeout=120):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            sinks = subprocess.run(
+                ['pactl', 'list', 'sinks', 'short'], capture_output=True, text=True, timeout=5
+            ).stdout
+        except subprocess.TimeoutExpired:
+            sinks = ''
+        if 'alsa_output.platform-sound-tas5805m' in sinks or 'CM01Speaker' in sinks:
+            return
+        time.sleep(2)
+    sys.exit('CM01Speaker sink did not appear')
+
+
+def set_mic_route():
+    for ctl, value in (
+        ('CH1_ASI_EN', 'on'),
+        ('CH2_ASI_EN', 'on'),
+        ('Analog CH1 Mic Gain', '26'),
+        ('Digital CH1 Out', '201'),
+    ):
+        subprocess.run(['amixer', '-q', '-c', 'CM01Speaker', 'sset', ctl, value], check=False, timeout=3)
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+    wait_for_speaker()
+    set_mic_route()
+    pactl('unload-module', 'module-pipe-source')
+    mono = PipeSource('thinksmart_mic', 'thinksmart-mic.fifo', 1, 'CM01 Microphone')
+    stereo = PipeSource('thinksmart_mic_stereo', 'thinksmart-mic-stereo.fifo', 2, 'CM01 Microphone (Stereo)')
+    pactl('set-default-source', 'thinksmart_mic')
+
+    def _spawn_arecord():
+        proc = subprocess.Popen(
+            ['arecord', '-q', '--fatal-errors', '-D', 'plughw:CM01Speaker,1', '-f', 'S16_LE', '-r', '48000',
+             '-c', '2', '-t', 'raw', '--period-time=20000', '--buffer-time=1000000'],
+            stdout=subprocess.PIPE, bufsize=0,
+        )
+        if proc.stdout is not None:
+            _try_enlarge_pipe(proc.stdout.fileno(), STDOUT_PIPE_BYTES)
+        return proc
+
+    def _stop_arecord(proc):
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass
+        if proc.stdout:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+
+    consec_failures = 0
+    bytes_read = 0
+    rec = _spawn_arecord()
+    try:
+        rest = b''
+        while True:
+            data = rec.stdout.read(CHUNK)
+            if not data:
+                try:
+                    rc = rec.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    _stop_arecord(rec)
+                    rc = rec.poll()
+                else:
+                    _stop_arecord(rec)
+                rec = None
+                consec_failures += 1
+                delay = next_retry_delay(consec_failures)
+                print(f'arecord exited ({rc}), respawning in {delay:.1f}s (attempt {consec_failures})',
+                      file=sys.stderr, flush=True)
+                rest = b''
+                bytes_read = 0
+                time.sleep(delay)
+                rec = _spawn_arecord()
+                continue
+            bytes_read += len(data)
+            if consec_failures and bytes_read >= HEALTHY_RESET_BYTES:
+                consec_failures = 0
+            data, rest = rest + data, b''
+            cut = len(data) - len(data) % FRAME
+            data, rest = data[:cut], data[cut:]
+            mono_pcm = audioop.tomono(data, 2, 1.0, 0.0)  # CH1 (left channel)
+            mono.write(mono_pcm)
+            stereo.write(audioop.tostereo(mono_pcm, 2, 1.0, 1.0))
+    finally:
+        stereo.close()
+        mono.close()
+        _stop_arecord(rec)
+
+
+if __name__ == '__main__':
+    main()

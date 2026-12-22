@@ -1,0 +1,7 @@
+[Unit]
+Description=Qualcomm USB Type-C host switch (disabled on CM-01)
+ConditionPathExists=/nonexistent-cm01-disabled
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
