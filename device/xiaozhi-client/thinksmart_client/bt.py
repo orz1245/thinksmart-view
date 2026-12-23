@@ -51,6 +51,23 @@ def source_for(sources_text, address):
     return None
 
 
+def _bt_capture_latency() -> str:
+    import json as _json
+    import os as _os
+    env_lat = _os.environ.get('THINKSMART_BT_LATENCY', '').strip()
+    if env_lat:
+        return env_lat
+    try:
+        with open('/etc/thinksmart-hardware.json', encoding='utf-8') as f:
+            data = _json.load(f)
+        val = str(data.get('bt_latency') or '').strip()
+        if val:
+            return val
+    except (OSError, ValueError, TypeError):
+        pass
+    return '20ms'
+
+
 class Bluetooth:
     def __init__(self, background, publish, enabled=True):
         self.background = background
@@ -271,7 +288,7 @@ class Bluetooth:
     async def _start_capture(self, address, source):
         proc = await asyncio.create_subprocess_exec(
             'pw-record', '--target', source, '--rate', str(OUT_RATE), '--channels', '2', '--format', 'f32',
-            '--latency', '80ms', '-P', '{ node.dont-reconnect = true, node.dont-move = true, '
+            '--latency', _bt_capture_latency(), '-P', '{ node.dont-reconnect = true, node.dont-move = true, '
             'node.name = thinksmart-bluetooth, media.name = phone }', '-',
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
         if not self.enabled or self.proc is None or self.capture is not None:

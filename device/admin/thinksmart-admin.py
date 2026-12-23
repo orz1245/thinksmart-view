@@ -10118,14 +10118,24 @@ class Admin:
                     tmp_mp3 = STATE_DIR / f'.pv-{secrets.token_hex(4)}.mp3'
                     try:
                         STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        last_exc = None
                         for attempt in range(3):
                             with contextlib.suppress(OSError):
                                 tmp_mp3.unlink(missing_ok=True)
-                            p = await asyncio.create_subprocess_exec(
-                                str(edge_bin), '--voice', ev, f'--rate={e_rate:+}%', f'--pitch={e_pitch:+}Hz', f'--volume={e_vol:+}%',
-                                f'--text={txt}', '--write-media', str(tmp_mp3),
-                                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-                            _, err_b = await _communicate_bounded(p, None, 20.0)
+                            try:
+                                p = await asyncio.create_subprocess_exec(
+                                    str(edge_bin), '--voice', ev, f'--rate={e_rate:+}%', f'--pitch={e_pitch:+}Hz', f'--volume={e_vol:+}%',
+                                    f'--text={txt}', '--write-media', str(tmp_mp3),
+                                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+                                _, err_b = await _communicate_bounded(p, None, 20.0)
+                            except (asyncio.TimeoutError, OSError) as e:
+                                last_exc = e
+                                log.warning('EdgeTTS preview attempt %d/3 error for voice=%s: %s',
+                                            attempt + 1, ev, e)
+                                if attempt < 2:
+                                    await asyncio.sleep(0.4)
+                                continue
+                            last_exc = None
                             if p.returncode == 0 and tmp_mp3.is_file():
                                 mp3_b = tmp_mp3.read_bytes()
                                 ms = round((time.monotonic() - t0) * 1000)
@@ -10139,9 +10149,8 @@ class Admin:
                                         attempt + 1, ev, p.returncode, err_txt or 'no stderr')
                             if attempt < 2:
                                 await asyncio.sleep(0.4)
-                    except (asyncio.TimeoutError, OSError) as e:
-                        log.warning('EdgeTTS preview error for voice=%s: %s', ev, e)
-                        raise ApiError('本机 EdgeTTS 试听合成超时或失败，请检查网络连通性', 502)
+                        if last_exc is not None:
+                            raise ApiError('本机 EdgeTTS 试听合成超时或失败，请检查网络连通性', 502)
                     finally:
                         with contextlib.suppress(OSError):
                             tmp_mp3.unlink(missing_ok=True)

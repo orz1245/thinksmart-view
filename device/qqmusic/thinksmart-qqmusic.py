@@ -60,6 +60,7 @@ for _ts_bin in ('/usr/local/bin', str(Path(__file__).resolve().parent.parent / '
 from aiohttp import web
 from thinksmart_http import accepts_gzip, etag_matches
 import thinksmart_subsonic as subsonic
+import thinksmart_netease as netease
 try:
     import thinksmart_plugins as _ts_plugins
 except Exception:
@@ -11597,6 +11598,12 @@ def make_app(ctrl_pool=None) -> web.Application:
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     app.router.add_get('/', index)
+    async def netease_panel_js(req):
+        p = Path(__file__).resolve().parent / 'web' / 'netease_panel.js'
+        return web.Response(text=p.read_text(encoding='utf-8'), content_type='application/javascript',
+                            headers={'Cache-Control': 'no-cache'})
+
+    app.router.add_get('/netease_panel.js', netease_panel_js)
     app.router.add_get('/music', index)
     app.router.add_get('/api/music/status', status)
     app.router.add_get('/api/music/spectrum', spectrum, allow_head=False)
@@ -11868,6 +11875,174 @@ def make_app(ctrl_pool=None) -> web.Application:
 
     app.router.add_get('/api/music/subsonic/cover/{cover_id}', subsonic_cover_api)
     app.router.add_get('/api/music/local/cover/{token}', local_cover_api)
+    async def netease_config_api(req):
+        loop = asyncio.get_running_loop()
+        if req.method == 'GET':
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            return web.json_response({'ok': True, 'netease': netease.public_config(cfg)},
+                                     headers={'Cache-Control': 'no-store'})
+        body = await _json_body(req)
+        def _save():
+            cur = netease.load_config()
+            if 'enabled' in body:
+                cur['enabled'] = bool(body.get('enabled'))
+            if 'base_url' in body:
+                clean_url, err = netease.validate_base_url(str(body.get('base_url') or ''))
+                if err:
+                    return None, err
+                cur['base_url'] = clean_url
+            if 'quality' in body and body.get('quality') in netease.VALID_QUALITIES:
+                cur['quality'] = str(body['quality'])
+            if 'cookie' in body and isinstance(body.get('cookie'), str):
+                cur['cookie'] = body['cookie'].strip()
+            saved = netease.save_config(cur)
+            return saved, ''
+        saved, err = await loop.run_in_executor(ctrl_pool, _save)
+        if err:
+            return web.json_response({'ok': False, 'error': err}, status=400)
+        return web.json_response({'ok': True, 'netease': netease.public_config(saved)})
+
+    async def netease_test_api(req):
+        loop = asyncio.get_running_loop()
+        body = await _json_body(req)
+        def _run():
+            cfg = netease.load_config()
+            if body.get('base_url'):
+                clean_url, err = netease.validate_base_url(str(body['base_url']))
+                if err:
+                    raise ValueError(err)
+                cfg['base_url'] = clean_url
+            return netease.login_status(cfg)
+        try:
+            st = await loop.run_in_executor(ctrl_pool, _run)
+            return web.json_response({'ok': True, **st})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_qr_create_api(req):
+        loop = asyncio.get_running_loop()
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            data = await loop.run_in_executor(ctrl_pool, netease.qr_create, cfg)
+            return web.json_response({'ok': True, **data}, headers={'Cache-Control': 'no-store'})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_qr_check_api(req):
+        loop = asyncio.get_running_loop()
+        body = await _json_body(req)
+        key = str(body.get('key') or '').strip()
+        if not key:
+            return web.json_response({'ok': False, 'error': '缺少 key'}, status=400)
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            res = await loop.run_in_executor(ctrl_pool, netease.qr_check, cfg, key)
+            return web.json_response({'ok': True, **res}, headers={'Cache-Control': 'no-store'})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_logout_api(req):
+        loop = asyncio.get_running_loop()
+        def _do():
+            cfg = netease.load_config()
+            cfg['cookie'] = ''
+            cfg['uid'] = 0
+            cfg['nickname'] = ''
+            cfg['avatar'] = ''
+            return netease.save_config(cfg)
+        saved = await loop.run_in_executor(ctrl_pool, _do)
+        return web.json_response({'ok': True, 'netease': netease.public_config(saved)})
+
+    async def netease_recommend_api(req):
+        loop = asyncio.get_running_loop()
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            songs = await loop.run_in_executor(ctrl_pool, netease.recommend_songs, cfg)
+            return web.json_response({'ok': True, 'songs': songs})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_playlists_api(req):
+        loop = asyncio.get_running_loop()
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            pls = await loop.run_in_executor(ctrl_pool, netease.user_playlists, cfg)
+            return web.json_response({'ok': True, 'playlists': pls})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_playlist_tracks_api(req):
+        loop = asyncio.get_running_loop()
+        body = await _json_body(req)
+        pid = str(body.get('id') or '').strip()
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            songs = await loop.run_in_executor(ctrl_pool, netease.playlist_tracks, cfg, pid)
+            return web.json_response({'ok': True, 'songs': songs})
+        except ValueError as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_search_api(req):
+        loop = asyncio.get_running_loop()
+        body = await _json_body(req)
+        kw = str(body.get('q') or body.get('keywords') or '').strip()
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            songs = await loop.run_in_executor(ctrl_pool, netease.search_songs, cfg, kw)
+            return web.json_response({'ok': True, 'songs': songs})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_lyrics_api(req):
+        loop = asyncio.get_running_loop()
+        sid = str(req.query.get('id') or '').strip()
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            lrc = await loop.run_in_executor(ctrl_pool, netease.song_lyric, cfg, sid)
+            return web.json_response({'ok': True, **lrc})
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
+    async def netease_play_api(req):
+        loop = asyncio.get_running_loop()
+        body = await _json_body(req)
+        sid = str(body.get('id') or '').strip()
+        if not sid.isdigit():
+            return web.json_response({'ok': False, 'error': '无效的歌曲 ID'}, status=400)
+        try:
+            cfg = await loop.run_in_executor(ctrl_pool, netease.load_config)
+            uinfo = await loop.run_in_executor(ctrl_pool, netease.song_url, cfg, sid)
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+        if not uinfo.get('url'):
+            return web.json_response({'ok': False, 'error': '该歌曲暂无可播链接（可能需要 VIP 或版权受限）'}, status=404)
+        track = {
+            'mid': f'netease:{sid}',
+            'name': str(body.get('name') or f'网易云 #{sid}'),
+            'artist': str(body.get('artist') or ''),
+            'album': str(body.get('album') or ''),
+            'cover': str(body.get('cover') or ''),
+            'url': uinfo['url'],
+            'source': 'netease',
+            'duration': int(body.get('duration') or 0),
+        }
+        res = await loop.run_in_executor(ctrl_pool, engine.play_tracks, [track], 0, bool(body.get('open_ui')))
+        return web.json_response({'ok': True, 'url': uinfo['url'], 'level': uinfo.get('level', ''), 'play': res})
+
+    app.router.add_get('/api/music/netease/config', netease_config_api)
+    app.router.add_post('/api/music/netease/config', netease_config_api)
+    app.router.add_post('/api/music/netease/test', netease_test_api)
+    app.router.add_post('/api/music/netease/qr/create', netease_qr_create_api)
+    app.router.add_post('/api/music/netease/qr/check', netease_qr_check_api)
+    app.router.add_post('/api/music/netease/logout', netease_logout_api)
+    app.router.add_get('/api/music/netease/recommend', netease_recommend_api)
+    app.router.add_get('/api/music/netease/playlists', netease_playlists_api)
+    app.router.add_post('/api/music/netease/playlist/tracks', netease_playlist_tracks_api)
+    app.router.add_post('/api/music/netease/search', netease_search_api)
+    app.router.add_get('/api/music/netease/lyrics', netease_lyrics_api)
+    app.router.add_post('/api/music/netease/play', netease_play_api)
     app.router.add_get('/api/music/radio', radio_list_api)
     app.router.add_get('/api/music/radio/emblem/{id}.svg', radio_emblem_api)
     app.router.add_get('/api/music/radio/episodes', radio_episodes_api)

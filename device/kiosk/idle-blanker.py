@@ -39,12 +39,23 @@ INTERCOM_FLAG_PATH = RUNTIME_DIR / "intercom-call-active"
 USER_BRIGHTNESS_PATH = RUNTIME_DIR / "user_brightness"
 LEGACY_USER_BRIGHTNESS_PATH = Path("/tmp/user_brightness")
 BACKLIGHT_PATH   = "/sys/class/backlight/backlight/brightness"
-MAX_BRIGHTNESS   = 4095
-MIN_BRIGHTNESS   = 2000     # readable automatic floor; WLED goes dark below ~1200
-BLANK_BRIGHTNESS = 10
+def _load_hw_backlight() -> dict:
+    try:
+        with open("/etc/thinksmart-hardware.json", encoding="utf-8") as f:
+            data = json.load(f)
+        bl = data.get("backlight")
+        return bl if isinstance(bl, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+_HW_BL = _load_hw_backlight()
+MAX_BRIGHTNESS   = int(_HW_BL.get("max", 4095))
+MIN_BRIGHTNESS   = int(_HW_BL.get("min", 2000))     # readable automatic floor; WLED goes dark below ~1200
+BLANK_BRIGHTNESS = int(_HW_BL.get("blank", 10))
 PHYSICAL_BLANK_BRIGHTNESS = 0   # hardware WLED cutoff (MOD_EN=0), activated ONLY by pure-black screensaver
-DIM_BRIGHTNESS   = 1600     # sleep hours (WLED goes dark below ~1200)
-MANUAL_MIN       = 1400     # the user's 0% (hint "brightness"); thinksmart-client mirrors it
+DIM_BRIGHTNESS   = int(_HW_BL.get("dim", 1600))     # sleep hours (WLED goes dark below ~1200)
+MANUAL_MIN       = int(_HW_BL.get("manual_min", 1400))     # the user's 0% (hint "brightness"); thinksmart-client mirrors it
 NIGHT_FROM, NIGHT_TO = (0, 0), (6, 30)   # 11-12: the night, every day
 NIGHT_LEVEL      = MANUAL_MIN   # a screen lit in the night / on the sleep night view starts here
 NIGHT_VIEW_PATH  = RUNTIME_DIR / "thinksmart-night-view"     # {"until": epoch}: the music service's night view is up
@@ -73,7 +84,7 @@ _TOUCH_EVENT_RDEVS = set()
 _EXTRA_SELECT_FDS = []
 PROC_ROOT       = Path("/proc")
 INPUT_DEVICES_PATH = Path("/proc/bus/input/devices")
-ALS_DEADBAND     = 65      # only adjust if target differs by this much
+ALS_DEADBAND     = int(_HW_BL.get("als_deadband", 65))      # only adjust if target differs by this much
 # Automatic brightness as (sensor lux, panel %) anchors, interpolated on a log scale; the panel %
 # maps to the backlight exactly like the user's manual level (0% = 1400 ... 100% = 4095).
 # The VCNL4200 sits behind the dark bezel and reads far below true room light: on 2026-11-05
@@ -85,10 +96,10 @@ _AUTO_CURVE_LOG  = tuple(
     (x0, y0, x1, y1, math.log10(x0), math.log10(x1) - math.log10(x0))
     for (x0, y0), (x1, y1) in zip(AUTO_CURVE, AUTO_CURVE[1:])
 )
-ALS_STEP_UP      = 500     # brighten fast when the lights come on
-ALS_STEP_DOWN    = 160     # dim gently when it gets dark
-ALS_HOLD         = 60      # smoothed-target changes smaller than this (~2%) are ignored
-ALS_SNAP         = 150     # within this distance, go straight to the target
+ALS_STEP_UP      = int(_HW_BL.get("als_step_up", 500))     # brighten fast when the lights come on
+ALS_STEP_DOWN    = int(_HW_BL.get("als_step_down", 160))     # dim gently when it gets dark
+ALS_HOLD         = int(_HW_BL.get("als_hold", 60))      # smoothed-target changes smaller than this (~2%) are ignored
+ALS_SNAP         = int(_HW_BL.get("als_snap", 150))     # within this distance, go straight to the target
 ALS_MEDIAN       = 3       # a change must last through this many readings (3 s apart)
 
 

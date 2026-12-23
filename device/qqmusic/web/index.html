@@ -1513,6 +1513,15 @@ html[data-theme="light"] #myPlaylistChips .pl-card.active .pl-mini.nas { color: 
   #myPlaylistChips .pl-card { height: 44px; padding: 0 12px; gap: 6px; }
   #myPlaylistChips .pl-card.has-ico { padding-left: 8px; }
 }
+
+/* CM-01 (10.1" 1920x1200, 16:10) landscape adaptation */
+@media (orientation: landscape) and (min-width: 1600px) and (min-height: 1000px) {
+  body {
+    grid-template-columns: 118px 580px 1fr;
+    grid-template-rows: 1fr 116px;
+    font-size: 120%;
+  }
+}
 </style>
 <style id="login-warn-css">
 /* ===== 2026-12-01 Claude：QQ 登录快到期 / 已过期提醒条。固定在顶部正中，不占版面；点字去扫码，点 × 本次先不提示 ===== */
@@ -6269,5 +6278,6 @@ let wakeRailClock = () => {};
   }, { capture: true, passive: false });
 })();
 </script>
+<script src="/netease_panel.js" defer></script>
 </body>
 </html>

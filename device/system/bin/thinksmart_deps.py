@@ -50,7 +50,7 @@ TRUSTED_DOWNLOAD_HOSTS = frozenset({
 
 MIHOMO_RELEASES_API = 'https://api.github.com/repos/MetaCubeX/mihomo/releases/latest'
 MUSE_SDK_COMMIT_API = 'https://api.github.com/repos/meta/muse-gadget-sdk/commits/main'
-STUDY_LOCAL_RELEASES_API = 'https://api.github.com/repos/fubin0478/thinksmart-view/releases?per_page=50'
+STUDY_LOCAL_RELEASES_API = 'https://api.github.com/repos/orz1245/thinksmart-view/releases?per_page=50'
 STUDY_LOCAL_DIR = '/opt/thinksmart-study-local'
 STUDY_LOCAL_ASSET_RE = re.compile(r'^thinksmart-study-local-arm64-(v[0-9A-Za-z._-]+)\.tar\.gz$')
 STUDY_LOCAL_MIN_FREE_BYTES = 400 * 1024 * 1024
@@ -77,7 +77,7 @@ WAKE_ASR_VERIFY_README = (
 METACUBEXD_TAR_URL = 'https://github.com/MetaCubeX/metacubexd/releases/latest/download/compressed-dist.tgz'
 COUNTRY_MMDB_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/country.mmdb'
 GEOSITE_DAT_URL = 'https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat'
-PREBUILT_RAW_BASE = 'https://raw.githubusercontent.com/fubin0478/thinksmart-view/{ref}/device/prebuilt/arm64'
+PREBUILT_RAW_BASE = 'https://raw.githubusercontent.com/orz1245/thinksmart-view/{ref}/device/prebuilt/arm64'
 
 REQUIRED_APT_SPECS: tuple[tuple[str, str], ...] = (
     ('nftables', 'Muse 防局域网逃逸防火墙'),

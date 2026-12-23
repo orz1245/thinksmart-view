@@ -4,10 +4,7 @@
   thinksmart_mic          mono, CH1 analog mic (default source)
   thinksmart_mic_stereo   dual-mono stereo copy of CH1 for stereo consumers
 """
-import warnings
-with warnings.catch_warnings():
-    warnings.filterwarnings('ignore', category=DeprecationWarning)
-    import audioop
+from array import array
 import errno
 import fcntl
 import os
@@ -16,7 +13,7 @@ import subprocess
 import sys
 import time
 
-RUN = os.environ['XDG_RUNTIME_DIR']
+RUN = os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
 CHUNK = 3840  # 20 ms of 48 kHz stereo S16
 FRAME = 4     # one stereo S16 frame
 GONE_SECONDS = 5
@@ -63,10 +60,21 @@ class PipeSource:
             os.unlink(self.fifo)
         except FileNotFoundError:
             pass
-        if pactl('load-module', 'module-pipe-source', f'source_name={name}', f'file={self.fifo}',
+        self.module_id = None
+        try:
+            res = subprocess.run(
+                ['pactl', 'load-module', 'module-pipe-source', f'source_name={name}', f'file={self.fifo}',
                  'format=s16le', 'rate=48000', f'channels={channels}',
-                 f"source_properties='device.description=\"{description}\"'") != 0:
+                 f"source_properties='device.description=\"{description}\"'"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            res = None
+        if res is None or res.returncode != 0:
             sys.exit(f'could not load module-pipe-source {name}')
+        mid = res.stdout.strip()
+        if mid.isdigit():
+            self.module_id = mid
 
     def close(self):
         if self.fd is not None:
@@ -75,6 +83,9 @@ class PipeSource:
             except OSError:
                 pass
             self.fd = None
+        if self.module_id is not None:
+            pactl('unload-module', self.module_id)
+            self.module_id = None
 
     def write(self, data):
         now = time.monotonic()
@@ -129,7 +140,10 @@ def set_mic_route():
         ('Analog CH1 Mic Gain', '26'),
         ('Digital CH1 Out', '201'),
     ):
-        subprocess.run(['amixer', '-q', '-c', 'CM01Speaker', 'sset', ctl, value], check=False, timeout=3)
+        try:
+            subprocess.run(['amixer', '-q', '-c', 'CM01Speaker', 'sset', ctl, value], check=False, timeout=3)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            print(f'amixer {ctl}={value} failed: {exc}', file=sys.stderr, flush=True)
 
 
 def main():
@@ -137,7 +151,14 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     wait_for_speaker()
     set_mic_route()
-    pactl('unload-module', 'module-pipe-source')
+    try:
+        mods = subprocess.run(['pactl', 'list', 'short', 'modules'], capture_output=True, text=True, timeout=5).stdout
+        for line in mods.splitlines():
+            parts = line.split('\t')
+            if len(parts) >= 3 and parts[1] == 'module-pipe-source' and 'source_name=thinksmart_mic' in parts[2]:
+                pactl('unload-module', parts[0])
+    except (subprocess.TimeoutExpired, OSError):
+        pass
     mono = PipeSource('thinksmart_mic', 'thinksmart-mic.fifo', 1, 'CM01 Microphone')
     stereo = PipeSource('thinksmart_mic_stereo', 'thinksmart-mic-stereo.fifo', 2, 'CM01 Microphone (Stereo)')
     pactl('set-default-source', 'thinksmart_mic')
@@ -202,9 +223,14 @@ def main():
             data, rest = rest + data, b''
             cut = len(data) - len(data) % FRAME
             data, rest = data[:cut], data[cut:]
-            mono_pcm = audioop.tomono(data, 2, 1.0, 0.0)  # CH1 (left channel)
-            mono.write(mono_pcm)
-            stereo.write(audioop.tostereo(mono_pcm, 2, 1.0, 1.0))
+            samples = array('h')
+            samples.frombytes(data)
+            left = samples[0::2]  # CH1 (left channel)
+            mono.write(left.tobytes())
+            dual = array('h', [0]) * (len(left) * 2)
+            dual[0::2] = left
+            dual[1::2] = left
+            stereo.write(dual.tobytes())
     finally:
         stereo.close()
         mono.close()

@@ -3,5 +3,49 @@
   "name": "Alibaba CM-01 (RK3399 10.1\" 1920x1200)",
   "panel": "cm01-mipi-1920x1200",
   "amp": "tas5805m-pbtl",
-  "mic": "tlv320adc5140"
+  "mic": "tlv320adc5140",
+  "bt_name": "CM-01",
+  "bt_latency": "80ms",
+  "screen": {
+    "width": 1920,
+    "height": 1200,
+    "diagonal_in": 10.1,
+    "orientation": "landscape"
+  },
+  "backlight": {
+    "max": 63,
+    "min": 12,
+    "blank": 1,
+    "dim": 8,
+    "manual_min": 4,
+    "saver_pad": 2,
+    "als_deadband": 2,
+    "als_step_up": 8,
+    "als_step_down": 3,
+    "als_hold": 1,
+    "als_snap": 3
+  },
+  "dlna_name": "CM-01",
+  "android_shortcuts": [
+    {
+      "name": "网易云音乐",
+      "package": "com.netease.cloudmusic",
+      "icon": "🎵"
+    },
+    {
+      "name": "哔哩哔哩",
+      "package": "tv.danmaku.bili",
+      "icon": "📺"
+    },
+    {
+      "name": "微信",
+      "package": "com.tencent.mm",
+      "icon": "💬"
+    },
+    {
+      "name": "Apple Music",
+      "package": "com.apple.android.music",
+      "icon": "🎧"
+    }
+  ]
 }

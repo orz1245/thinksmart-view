@@ -567,6 +567,12 @@ html[data-theme="light"] .metricline strong.warn, html[data-theme="light"] .d-to
   .isp-modal .m-head, #srvModal .m-head { position: relative; padding-right: 56px; }
   .isp-modal .m-close, #srvModal .m-close { position: absolute; right: 0; top: 0; }
 }
+
+/* CM-01 (10.1" 1920x1200, 16:10) landscape adaptation */
+@media (orientation: landscape) and (min-width: 1600px) and (min-height: 1000px) {
+  html { font-size: 120%; }
+  body { padding: 24px 32px; }
+}
 </style>
 <style id="claude-r24">
 /* ===== 2026-12-04 Claude r24：间隔号「·」用窄字形 =====

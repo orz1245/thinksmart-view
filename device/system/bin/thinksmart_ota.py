@@ -39,7 +39,7 @@ MIRROR_CHOICES = ('', 'auto', *PACKAGE_MIRRORS)
 
 
 DEFAULT_CONFIG: dict[str, object] = {
-    'repo': 'fubin0478/thinksmart-view',
+    'repo': 'orz1245/thinksmart-view',
     'channel': 'release',
     'auto_update': False,
     'auto_window': '03:30',

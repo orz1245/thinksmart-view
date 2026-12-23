@@ -8,23 +8,46 @@ from __future__ import annotations
 
 import glob
 import os
+import select
 import signal
+import stat
 import struct
 import subprocess
 import sys
 
-WIDTH = os.environ.get("TS_CAM_WIDTH", "1280")
-HEIGHT = os.environ.get("TS_CAM_HEIGHT", "720")
-FPS = os.environ.get("TS_CAM_FPS", "15")
+
+def _env_int(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.environ.get(name, '').strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        return default
+    return max(lo, min(hi, val))
+
+
+WIDTH = _env_int("TS_CAM_WIDTH", 1280, 160, 4096)
+HEIGHT = _env_int("TS_CAM_HEIGHT", 720, 120, 4096)
+FPS = _env_int("TS_CAM_FPS", 15, 1, 60)
 MAX_FRAME = 2_000_000
+
+
+def _is_char_dev(path: str) -> bool:
+    try:
+        return stat.S_ISCHR(os.stat(path).st_mode)
+    except OSError:
+        return False
 
 
 def find_uvc_capture_dev() -> str | None:
     forced = os.environ.get("TS_CAM_DEVICE", "").strip()
-    if forced and os.path.exists(forced):
+    if forced and _is_char_dev(forced):
         return forced
     devs = sorted(glob.glob("/dev/video*"), key=lambda p: (len(p), p))
     for dev in devs:
+        if not _is_char_dev(dev):
+            continue
         try:
             out = subprocess.check_output(
                 ["v4l2-ctl", "--device", dev, "--all"],
@@ -70,19 +93,6 @@ def main() -> int:
     def _stop(_sig, _frame):
         nonlocal stopping
         stopping = True
-        try:
-            proc.terminate()
-        except Exception:
-            pass
-        try:
-            if proc.poll() is None:
-                proc.wait(timeout=0.5)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-        os._exit(0)
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -94,6 +104,11 @@ def main() -> int:
 
     try:
         while not stopping and proc.stdout is not None:
+            rlist, _, _ = select.select([proc.stdout], [], [], 0.25)
+            if not rlist:
+                if proc.poll() is not None:
+                    break
+                continue
             chunk = proc.stdout.read(65536)
             if not chunk:
                 break
@@ -126,6 +141,10 @@ def main() -> int:
                 proc.wait(timeout=2)
             except Exception:
                 proc.kill()
+                try:
+                    proc.wait(timeout=1)
+                except Exception:
+                    pass
     return 0
 
 

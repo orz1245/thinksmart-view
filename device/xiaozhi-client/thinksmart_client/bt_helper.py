@@ -22,6 +22,7 @@ State: {"available": bool, "powered": bool, "window": seconds left or 0, "name":
 Errors: {"error": "..."}.
 """
 import json
+import os
 import sys
 import threading
 import time
@@ -34,7 +35,22 @@ from gi.repository import GLib
 BUS = 'org.bluez'
 AGENT_PATH = '/thinksmart/agent'
 WINDOW = 180          # seconds the "add a phone" window stays open at most
-NAME = 'CM-01'
+def _load_bt_name() -> str:
+    env_name = os.environ.get('THINKSMART_BT_NAME', '').strip()
+    if env_name:
+        return env_name
+    try:
+        with open('/etc/thinksmart-hardware.json', encoding='utf-8') as f:
+            data = json.load(f)
+        val = str(data.get('bt_name') or '').strip()
+        if val:
+            return val
+    except (OSError, ValueError, TypeError):
+        pass
+    return 'ThinkSmart View'
+
+
+NAME = _load_bt_name()
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
 TRANSPORT = 'org.bluez.MediaTransport1'

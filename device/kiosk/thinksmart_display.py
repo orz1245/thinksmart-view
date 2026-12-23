@@ -13,7 +13,21 @@ MODE_PATH = Path('/var/lib/thinksmart-monitor/display.json')
 HINT_PATH = Path('/run/user/1000/thinksmart-screen.json')
 ALS_PATH = Path('/run/user/1000/thinksmart-als.json')
 BACKLIGHT_PATH = Path('/sys/class/backlight/backlight/brightness')
-MINIMUM, MAXIMUM = 1400, 4095
+def _load_hw_backlight():
+    try:
+        with open('/etc/thinksmart-hardware.json', encoding='utf-8') as f:
+            data = json.load(f)
+        bl = data.get('backlight')
+        return bl if isinstance(bl, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+_HW_BL = _load_hw_backlight()
+MINIMUM = int(_HW_BL.get('manual_min', 1400))
+MAXIMUM = int(_HW_BL.get('max', 4095))
+BLANK_LEVEL = int(_HW_BL.get('blank', 10))
+SAVER_PAD = int(_HW_BL.get('saver_pad', 60))
 PREVIEW_SOCKET = Path('/run/user/1000/thinksmart-display.sock')
 PREVIEW_TTL = 2.0
 
@@ -184,14 +198,14 @@ class DisplayControl:
         is_auto = automatic_for(hint, mode)
         try:
             raw = self._read_backlight_int()
-            if raw > 10:
+            if raw > BLANK_LEVEL:
                 phase_d = read_json(self.hint.parent / 'thinksmart-screen-phase.json')
-                if phase_d.get('phase') == 'saver' and phase_d.get('fixed_min') is True and raw <= MINIMUM + 60:
+                if phase_d.get('phase') == 'saver' and phase_d.get('fixed_min') is True and raw <= MINIMUM + SAVER_PAD:
                     if is_auto:
                         ub_val = None
                         try:
                             ub_raw = int((self.hint.parent / 'user_brightness').read_text(encoding='utf-8').strip())
-                            if 10 < ub_raw <= MAXIMUM:
+                            if BLANK_LEVEL < ub_raw <= MAXIMUM:
                                 ub_val = ub_raw
                         except (OSError, ValueError):
                             pass
@@ -208,7 +222,7 @@ class DisplayControl:
         snap = {'auto': is_auto, 'level': level,
                 'lux': round(lux, 2) if lux is not None else None,
                 'sensor_ok': lux is not None, 'dimmed': bool(hint.get('dim')),
-                'screen_off': not (type(hint.get('idle')) is int and hint.get('idle') == 0), 'screen_on': (raw > 10) if raw is not None else (not bool(hint.get('dim')))}
+                'screen_off': not (type(hint.get('idle')) is int and hint.get('idle') == 0), 'screen_on': (raw > BLANK_LEVEL) if raw is not None else (not bool(hint.get('dim')))}
         if self._is_prod_paths:
             self._snap_memo[0] = time.monotonic()
             self._snap_memo[1] = dict(snap)

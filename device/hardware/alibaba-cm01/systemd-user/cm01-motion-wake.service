@@ -1,0 +1,14 @@
+[Unit]
+Description=CM-01 UVC Camera Motion Screen Wake Daemon
+After=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cm01-motion-wake.py
+Restart=on-failure
+RestartSec=5
+MemoryMax=48M
+CPUQuota=15%
+
+[Install]
+WantedBy=default.target

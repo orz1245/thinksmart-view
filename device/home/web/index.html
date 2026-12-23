@@ -2108,6 +2108,34 @@ html[data-theme="light"] .s-med-bar.pend em { color: #faf8f4; }
   .wp-pol span, .wp-pol small { line-height: 18px; }
   .wp-pol b { line-height: 24px; }
 }
+
+/* CM-01 (10.1" 1920x1200, 16:10) landscape adaptation */
+@media (orientation: landscape) and (min-width: 1600px) and (min-height: 1000px) {
+  body { font-size: 22px; }
+  .card { border-radius: 34px; }
+  .time { font-size: 236px; line-height: 214px; height: 214px; letter-spacing: -6px; }
+  .date { font-size: 40px; line-height: 52px; }
+  .lunar { font-size: 26px; }
+  .h-lunar { height: 46px; gap: 16px; }
+  .tag { height: 42px; padding: 0 18px; font-size: 21px; }
+  .wx { width: 440px; }
+  .w-temp { font-size: 138px; line-height: 132px; }
+  .w-text { font-size: 36px; line-height: 44px; max-width: 220px; }
+  .w-air { height: 42px; padding: 0 18px; font-size: 21px; }
+  .w-meta { font-size: 24px; line-height: 32px; column-gap: 18px; }
+  .w-day { height: 104px; padding: 0 24px; gap: 18px; border-radius: 22px; }
+  .w-dl1 { font-size: 23px; line-height: 32px; }
+  .w-dl2 { font-size: 32px; line-height: 42px; }
+  .cal-head b { font-size: 30px; }
+  .cal-hint, .cal-now, .cal-week { font-size: 20px; }
+  .cd b { font-size: 26px; line-height: 30px; }
+  .cd small { font-size: 17px; line-height: 20px; }
+  .m-art, .m-cover { width: 236px; height: 236px; border-radius: 28px; }
+  .m-title { font-size: 40px; line-height: 54px; }
+  .m-artist-in { font-size: 25px; line-height: 34px; max-width: 190px; }
+  .m-lyric { font-size: 32px; line-height: 46px; }
+  .m-lyric.hint, .m-lyric.amb { font-size: 27px; }
+}
 </style>
 <link rel="stylesheet" href="/study_tools.css">
 <style id="claude-r24">
@@ -4296,6 +4324,7 @@ function runApp(a) {
     case 'messages': return openMessages('alarms');
     case 'android':
       if (!pluginOn('android')) return toast('Android 双系统插件已关闭');
+      if (typeof window.openCm01AndroidSheet === 'function') return window.openCm01AndroidSheet();
       toast('正在切换到 Android…');
       fetch('/api/home/android/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
         .then(r => { if (!r.ok && r.status !== 409) toast('启动 Android 失败'); })
@@ -12532,5 +12561,6 @@ function handlePhotoStateSync(p) {
 <script src="/spectrum.js"></script>
 <script src="/gallery.js"></script>
 <script src="/buddy.js"></script>
+<script src="/cm01_extras.js" defer></script>
 </body>
 </html>

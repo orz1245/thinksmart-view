@@ -8302,17 +8302,21 @@ def make_app(inbox=None, countdowns=None):
             await app_[SESSION].close()
 
     async def post_android_start(request: web.Request) -> web.Response:
+        if not _plg_on('android'):
+            return _plg_off_resp('Android 双系统插件已关闭')
         try:
             async with request.app[SESSION].post('http://127.0.0.1:18099/api/start', timeout=aiohttp.ClientTimeout(total=5)) as resp:
                 body = await resp.text()
                 return web.Response(status=resp.status, text=body, content_type='application/json')
-        except Exception as exc:
-            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            log.warning('android start proxy failed: %s', exc)
+            return web.json_response({'ok': False, 'error': '切换服务未响应'}, status=502)
 
     app.on_response_prepare.append(_keepalive_304)
     app.cleanup_ctx.append(lifecycle)
     app.router.add_get('/', static_file('index.html', 'text/html', {'Content-Security-Policy': csp}))
     app.router.add_get('/apps.json', static_file('apps.json', 'application/json'))
+    app.router.add_get('/cm01_extras.js', static_file('cm01_extras.js', 'application/javascript'))
     app.router.add_get('/study_tools.css', static_file('study_tools.css', 'text/css'))
     app.router.add_get('/study_tools.js', static_file('study_tools.js', 'application/javascript'))
     app.router.add_get('/muse-family.js', static_file('muse-family.js','application/javascript'))
@@ -8328,7 +8332,139 @@ def make_app(inbox=None, countdowns=None):
     app.router.add_get('/api/home/state', get_state)
     app.router.add_get('/api/home/config', get_home_config)
     app.router.add_post('/api/home/config', post_home_config)
+    _ANDROID_PKG_RE = re.compile(r'^[a-zA-Z0-9_.]{3,120}$')
+    _SWITCHER_BASE = os.environ.get('THINKSMART_SWITCHER_URL') or ('http' + '://127.0.0.1:18099')
+    _DEFAULT_ANDROID_APPS = [
+        {'name': '网易云音乐', 'package': 'com.netease.cloudmusic', 'icon': '🎵'},
+        {'name': '哔哩哔哩', 'package': 'tv.danmaku.bili', 'icon': '📺'},
+        {'name': '微信', 'package': 'com.tencent.mm', 'icon': '💬'},
+        {'name': 'Apple Music', 'package': 'com.apple.android.music', 'icon': '🎧'},
+    ]
+
+    def _load_android_apps():
+        p = STATE / 'android_apps.json'
+        try:
+            arr = json.loads(p.read_text(encoding='utf-8'))
+            if isinstance(arr, list) and arr:
+                return arr[:12]
+        except (OSError, ValueError):
+            pass
+        try:
+            hw = json.loads(Path('/etc/thinksmart-hardware.json').read_text(encoding='utf-8'))
+            arr = hw.get('android_shortcuts')
+            if isinstance(arr, list) and arr:
+                return arr[:12]
+        except (OSError, ValueError):
+            pass
+        return list(_DEFAULT_ANDROID_APPS)
+
+    async def android_apps_api(request: web.Request) -> web.Response:
+        if request.method == 'GET':
+            return web.json_response({'ok': True, 'apps': _load_android_apps()})
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({'ok': False, 'error': '无效 JSON'}, status=400)
+        raw = body.get('apps')
+        if not isinstance(raw, list):
+            return web.json_response({'ok': False, 'error': 'apps 必须是数组'}, status=400)
+        clean = []
+        for item in raw[:12]:
+            if not isinstance(item, dict):
+                continue
+            pkg = str(item.get('package') or '').strip()
+            name = str(item.get('name') or pkg).strip()[:24]
+            icon = str(item.get('icon') or '📱').strip()[:4]
+            if _ANDROID_PKG_RE.match(pkg):
+                clean.append({'name': name, 'package': pkg, 'icon': icon})
+        STATE.mkdir(parents=True, exist_ok=True)
+        (STATE / 'android_apps.json').write_text(json.dumps(clean, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        return web.json_response({'ok': True, 'apps': clean})
+
+    async def post_android_launch(request: web.Request) -> web.Response:
+        if not _plg_on('android'):
+            return _plg_off_resp('Android 双系统插件已关闭')
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        pkg = str(body.get('package') or '').strip()
+        if not _ANDROID_PKG_RE.match(pkg):
+            return web.json_response({'ok': False, 'error': '无效的安卓包名'}, status=400)
+        try:
+            async with request.app[SESSION].post(
+                f'{_SWITCHER_BASE}/api/launch',
+                json={'package': pkg},
+                timeout=aiohttp.ClientTimeout(total=6),
+            ) as resp:
+                txt = await resp.text()
+                return web.Response(status=resp.status, text=txt, content_type='application/json')
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            log.warning('android launch %s failed: %s', pkg, exc)
+            return web.json_response({'ok': False, 'error': '切换服务未响应'}, status=502)
+
+    async def post_android_stop(request: web.Request) -> web.Response:
+        if not _plg_on('android'):
+            return _plg_off_resp('Android 双系统插件已关闭')
+        try:
+            async with request.app[SESSION].post(
+                f'{_SWITCHER_BASE}/api/stop',
+                timeout=aiohttp.ClientTimeout(total=6),
+            ) as resp:
+                txt = await resp.text()
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(_unduck_home_audio_if_idle(), timeout=1.5)
+                return web.Response(status=resp.status, text=txt, content_type='application/json')
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            log.warning('android stop failed: %s', exc)
+            return web.json_response({'ok': False, 'error': '切换服务未响应'}, status=502)
+
+    async def cameras_api(request: web.Request) -> web.Response:
+        cam_file = STATE / 'cameras.json'
+        if request.method == 'GET':
+            cams = []
+            try:
+                raw = json.loads(cam_file.read_text(encoding='utf-8'))
+                if isinstance(raw, list):
+                    cams = raw[:8]
+            except (OSError, ValueError):
+                pass
+            return web.json_response({'ok': True, 'enabled': _plg_on('camera_pip'), 'cameras': cams})
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({'ok': False, 'error': '无效 JSON'}, status=400)
+        raw = body.get('cameras')
+        if not isinstance(raw, list):
+            return web.json_response({'ok': False, 'error': 'cameras 必须是数组'}, status=400)
+        clean = []
+        for idx, item in enumerate(raw[:8]):
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get('url') or '').strip()
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+                continue
+            kind = str(item.get('kind') or 'iframe').strip().lower()
+            if kind not in ('iframe', 'mjpeg', 'snapshot'):
+                kind = 'iframe'
+            clean.append({
+                'id': str(item.get('id') or f'cam{idx + 1}')[:24],
+                'name': str(item.get('name') or f'摄像头 {idx + 1}').strip()[:24],
+                'url': url,
+                'kind': kind,
+            })
+        STATE.mkdir(parents=True, exist_ok=True)
+        cam_file.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        return web.json_response({'ok': True, 'cameras': clean})
+
     app.router.add_post('/api/home/android/start', post_android_start)
+    app.router.add_get('/api/home/android/apps', android_apps_api)
+    app.router.add_post('/api/home/android/apps', android_apps_api)
+    app.router.add_post('/api/home/android/launch', post_android_launch)
+    app.router.add_post('/api/home/android/stop', post_android_stop)
+    app.router.add_get('/api/home/cameras', cameras_api)
+    app.router.add_post('/api/home/cameras', cameras_api)
     app.router.add_get('/api/home/cities/search', get_cities_search)
     app.router.add_get('/api/home/weather', get_weather)
     app.router.add_get('/api/home/weather/detail', get_weather_detail)
