@@ -11599,7 +11599,11 @@ def make_app(ctrl_pool=None) -> web.Application:
     app.on_cleanup.append(on_cleanup)
     app.router.add_get('/', index)
     async def netease_panel_js(req):
-        p = Path(__file__).resolve().parent / 'web' / 'netease_panel.js'
+        p = UI_HTML_PATH.parent / 'netease_panel.js'
+        if not p.is_file():
+            p = Path(__file__).resolve().parent / 'web' / 'netease_panel.js'
+        if not p.is_file():
+            raise web.HTTPNotFound()
         return web.Response(text=p.read_text(encoding='utf-8'), content_type='application/javascript',
                             headers={'Cache-Control': 'no-cache'})
 
