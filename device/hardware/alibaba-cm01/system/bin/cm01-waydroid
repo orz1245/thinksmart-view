@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+
+USER_NAME="ubuntu"
+XDG_DIR="/run/user/1000"
+WL_DISP="wayland-1"
+DBUS_ADDR="unix:path=${XDG_DIR}/bus"
+
+run_as_user() {
+    if [ "$(id -u)" -eq 0 ]; then
+        su - "$USER_NAME" -c "env XDG_RUNTIME_DIR='$XDG_DIR' WAYLAND_DISPLAY='$WL_DISP' DBUS_SESSION_BUS_ADDRESS='$DBUS_ADDR' $*"
+    else
+        env XDG_RUNTIME_DIR="$XDG_DIR" WAYLAND_DISPLAY="$WL_DISP" DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" sh -c "$*"
+    fi
+}
+
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+start_session() {
+    run_root systemctl start waydroid-container.service
+    st="$(waydroid status 2>&1 || true)"
+    if ! echo "$st" | grep -q 'Session:.*RUNNING'; then
+        run_as_user "nohup waydroid session start </dev/null >/tmp/waydroid-session.log 2>&1 &"
+        i=0
+        while [ "$i" -lt 40 ]; do
+            st="$(waydroid status 2>&1 || true)"
+            if echo "$st" | grep -q 'Session:.*RUNNING' && echo "$st" | grep -q 'Container:.*RUNNING'; then
+                break
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+    fi
+    run_as_user "nohup waydroid prop set persist.waydroid.multi_windows false </dev/null >/dev/null 2>&1 || true"
+    run_as_user "nohup waydroid show-full-ui </dev/null >/tmp/waydroid-ui.log 2>&1 &"
+}
+
+is_valid_pkg() {
+    printf '%s\n' "$1" | grep -Eq '^[a-zA-Z0-9_.]{3,120}$'
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+    start)
+        start_session
+        sleep 2
+        waydroid status
+        ;;
+    launch)
+        shift
+        pkg="${1:-}"
+        if ! is_valid_pkg "$pkg"; then
+            echo "Invalid Android package name: $pkg" >&2
+            exit 1
+        fi
+        start_session
+        i=0
+        while [ "$i" -lt 35 ]; do
+            bc="$(waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+            if [ "$bc" = "1" ]; then
+                break
+            fi
+            sleep 1
+            i=$((i + 1))
+        done
+        run_as_user "waydroid app launch '$pkg'"
+        ;;
+    stop)
+        run_as_user "waydroid session stop" || true
+        run_root waydroid container stop || true
+        waydroid status || true
+        ;;
+    status)
+        waydroid status || true
+        echo "---"
+        free -h
+        ;;
+    install)
+        shift
+        if [ $# -lt 1 ]; then
+            echo "Usage: cm01-waydroid install <path-to-apk>" >&2
+            exit 1
+        fi
+        apk="$(readlink -f "$1")"
+        if [ ! -f "$apk" ]; then
+            echo "APK not found: $apk" >&2
+            exit 1
+        fi
+        run_as_user "waydroid app install '$apk'"
+        ;;
+    *)
+        echo "Usage: cm01-waydroid {start|stop|status|launch <pkg>|install <apk>}" >&2
+        exit 1
+        ;;
+esac

@@ -116,6 +116,34 @@ class TestCm01NewFeatures(unittest.TestCase):
         self.assertTrue((ROOT / 'device/home/web/cm01_extras.js').is_file())
         self.assertIn('/cm01_extras.js', (ROOT / 'device/home/web/index.html').read_text(encoding='utf-8'))
 
+    def test_waydroid_switcher_files_and_launch_validation(self):
+        sw_py = ROOT / 'device/hardware/alibaba-cm01/system/bin/cm01-switcher.py'
+        sw_cli = ROOT / 'device/hardware/alibaba-cm01/system/bin/cm01-waydroid'
+        sw_svc = ROOT / 'device/hardware/alibaba-cm01/systemd-system/cm01-switcher.service'
+        sw_ico = ROOT / 'device/hardware/alibaba-cm01/share/cm01-back-icon.png'
+
+        for p in (sw_py, sw_cli, sw_svc, sw_ico):
+            self.assertTrue(p.is_file(), f'missing {p}')
+
+        self.assertTrue(sw_ico.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
+
+        sw_src = sw_py.read_text(encoding='utf-8')
+        ast.parse(sw_src, filename=str(sw_py))
+        for tok in ('/api/launch', '/api/start', '/api/stop', '/api/status', '/back', '/icon.png', 'do_OPTIONS'):
+            self.assertIn(tok, sw_src)
+
+        sw_mod = _load_module('cm01_switcher', sw_py)
+        self.assertEqual(sw_mod.validate_package('com.netease.cloudmusic'), 'com.netease.cloudmusic')
+        for bad in ('', '../bad', 'a;id', 'a' * 130):
+            self.assertEqual(sw_mod.validate_package(bad), '')
+
+        cli_src = sw_cli.read_text(encoding='utf-8')
+        for tok in ('start)', 'stop)', 'status)', 'install)', 'launch)'):
+            self.assertIn(tok, cli_src)
+
+        svc_src = sw_svc.read_text(encoding='utf-8')
+        self.assertIn('/usr/local/bin/cm01-switcher.py', svc_src)
+
 
 if __name__ == '__main__':
     unittest.main()

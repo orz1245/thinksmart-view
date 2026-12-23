@@ -1,0 +1,12 @@
+[Unit]
+Description=CM-01 Dual-System Switcher (ThinkSmart View <-> Waydroid) on port 18099
+After=network.target waydroid-container.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/cm01-switcher.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
