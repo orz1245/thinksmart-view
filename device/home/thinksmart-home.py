@@ -8301,6 +8301,14 @@ def make_app(inbox=None, countdowns=None):
             _close_accel_fds()
             await app_[SESSION].close()
 
+    async def post_android_start(request: web.Request) -> web.Response:
+        try:
+            async with request.app[SESSION].post('http://127.0.0.1:18099/api/start', timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                body = await resp.text()
+                return web.Response(status=resp.status, text=body, content_type='application/json')
+        except Exception as exc:
+            return web.json_response({'ok': False, 'error': str(exc)}, status=502)
+
     app.on_response_prepare.append(_keepalive_304)
     app.cleanup_ctx.append(lifecycle)
     app.router.add_get('/', static_file('index.html', 'text/html', {'Content-Security-Policy': csp}))
@@ -8320,6 +8328,7 @@ def make_app(inbox=None, countdowns=None):
     app.router.add_get('/api/home/state', get_state)
     app.router.add_get('/api/home/config', get_home_config)
     app.router.add_post('/api/home/config', post_home_config)
+    app.router.add_post('/api/home/android/start', post_android_start)
     app.router.add_get('/api/home/cities/search', get_cities_search)
     app.router.add_get('/api/home/weather', get_weather)
     app.router.add_get('/api/home/weather/detail', get_weather_detail)

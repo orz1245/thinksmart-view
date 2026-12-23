@@ -870,6 +870,7 @@ html[data-theme="light"] .app[data-app="photos"] .ai { background: #f3d2e4 !impo
 html[data-theme="light"] .app[data-app="focus"] .ai { background: #f2d1b6 !important; color: #9c4606; }
 html[data-theme="light"] .app[data-app="messages"] .ai { background: #eed9b6 !important; color: #84510a; }
 html[data-theme="light"] .app[data-app="server"] .ai { background: #cedbf0 !important; color: #285498; }
+html[data-theme="light"] .app[data-app="android"] .ai { background: #c8ebd5 !important; color: #156d3b; }
 html[data-theme="light"] .app[data-app="muse"] .ai { background: linear-gradient(180deg, #ffffff, #f1f2f4) !important; box-shadow: 0 0 0 1px rgba(40, 30, 20, .1); }
 html[data-theme="light"] .app .ab { color: #ffffff; }
 /* rings: the scripts write dark-theme stroke colours; map each to its light twin */
@@ -3092,6 +3093,7 @@ const ICONS = {
   toolbox: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18M10 12v2h4v-2"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>',
   gear: '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+  android: '<path d="M5 11a7 7 0 0 1 14 0v1H5z"/><path d="M8.5 5.2L7 3M15.5 5.2L17 3"/><circle cx="9.5" cy="9.5" r=".7" fill="currentColor"/><circle cx="14.5" cy="9.5" r=".7" fill="currentColor"/><rect x="5" y="12" width="14" height="7" rx="2"/>',
   app: '<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
   repeat: '<path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/>',
@@ -4072,6 +4074,7 @@ function renderDock() {
     if (a.id === 'tutor' && !pluginOn('tutor')) return;
     if (a.id === 'muse' && !pluginOn('muse')) return;
     if (a.id === 'photos' && !pluginOn('photos')) return;
+    if (a.id === 'android' && !pluginOn('android')) return;
     if (a.id === 'tools' && !enabledToolTabs().length) return;
     if (a.id === 'focus' && !focusEnabled() && !sleepEnabled()) return;
     if (a.id === 'messages' && !enabledMsgTabs().length) return;
@@ -4157,6 +4160,7 @@ function applyPluginUi(p) {
   document.body.classList.toggle('no-countdown', !pluginOn('countdown'));
   document.body.classList.toggle('no-muse', !pluginOn('muse'));
   document.body.classList.toggle('no-photos', !pluginOn('photos'));
+  document.body.classList.toggle('no-android', !pluginOn('android'));
   if (tlOpen()) {
     const tAvail = enabledToolTabs();
     const curTl = $('toolPage')?.dataset.tool || 'calc';
@@ -4290,6 +4294,13 @@ function runApp(a) {
       setTpMode(focusEnabled() ? 'focus' : 'sleep'); return openTimerPage('setup');
     case 'sleep': return quickSleep();
     case 'messages': return openMessages('alarms');
+    case 'android':
+      if (!pluginOn('android')) return toast('Android 双系统插件已关闭');
+      toast('正在切换到 Android…');
+      fetch('/api/home/android/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+        .then(r => { if (!r.ok && r.status !== 409) toast('启动 Android 失败'); })
+        .catch(() => toast('切换服务未响应'));
+      return;
   }
 }
 function badge(id, text, amber) {

@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""UVC camera adapter matching ThinkSmart's s5kc505a_cam_helper stdout protocol.
+
+Outputs continuous frames as: <uint32_le length><JPEG bytes> on stdout.
+Auto-detects the first real UVC Video Capture /dev/video* node (e.g. SPCA2688 on CM-01).
+"""
+from __future__ import annotations
+
+import glob
+import os
+import signal
+import struct
+import subprocess
+import sys
+
+WIDTH = os.environ.get("TS_CAM_WIDTH", "1280")
+HEIGHT = os.environ.get("TS_CAM_HEIGHT", "720")
+FPS = os.environ.get("TS_CAM_FPS", "15")
+MAX_FRAME = 2_000_000
+
+
+def find_uvc_capture_dev() -> str | None:
+    forced = os.environ.get("TS_CAM_DEVICE", "").strip()
+    if forced and os.path.exists(forced):
+        return forced
+    devs = sorted(glob.glob("/dev/video*"), key=lambda p: (len(p), p))
+    for dev in devs:
+        try:
+            out = subprocess.check_output(
+                ["v4l2-ctl", "--device", dev, "--all"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+        except Exception:
+            continue
+        if "Driver name" in out and "uvcvideo" in out and "Video Capture" in out:
+            # Skip metadata-only nodes (uvcvideo exposes capture + metadata pair)
+            if "Device Caps" in out:
+                caps_part = out.split("Device Caps", 1)[1]
+                if "Video Capture" not in caps_part:
+                    continue
+            return dev
+    return None
+
+
+def main() -> int:
+    dev = find_uvc_capture_dev()
+    if not dev:
+        print("s5kc505a_cam_helper: no UVC Video Capture device found", file=sys.stderr, flush=True)
+        return 1
+
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel", "error",
+        "-f", "v4l2",
+        "-input_format", "mjpeg",
+        "-video_size", f"{WIDTH}x{HEIGHT}",
+        "-framerate", str(FPS),
+        "-i", dev,
+        "-c:v", "copy",
+        "-f", "mjpeg",
+        "pipe:1",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+
+    stopping = False
+
+    def _stop(_sig, _frame):
+        nonlocal stopping
+        stopping = True
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            if proc.poll() is None:
+                proc.wait(timeout=0.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    out_fd = sys.stdout.buffer
+    buf = bytearray()
+    SOI = b"\xff\xd8"
+    EOI = b"\xff\xd9"
+
+    try:
+        while not stopping and proc.stdout is not None:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            while True:
+                s = buf.find(SOI)
+                if s < 0:
+                    if len(buf) > 2:
+                        del buf[:-2]
+                    break
+                if s > 0:
+                    del buf[:s]
+                e = buf.find(EOI, 2)
+                if e < 0:
+                    if len(buf) > MAX_FRAME:
+                        buf.clear()
+                    break
+                frame = bytes(buf[: e + 2])
+                del buf[: e + 2]
+                if 200 <= len(frame) <= MAX_FRAME:
+                    out_fd.write(struct.pack("<I", len(frame)))
+                    out_fd.write(frame)
+                    out_fd.flush()
+    except (BrokenPipeError, KeyboardInterrupt):
+        pass
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

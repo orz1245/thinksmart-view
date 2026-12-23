@@ -96,6 +96,16 @@
       }
     },
     {
+      "id": "android",
+      "group": "app",
+      "title": "安卓",
+      "icon": "android",
+      "color": "#34d399",
+      "action": {
+        "type": "android"
+      }
+    },
+    {
       "id": "settings",
       "group": "app",
       "title": "设置",

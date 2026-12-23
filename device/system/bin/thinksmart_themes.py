@@ -35,6 +35,7 @@ _SHARED_DOCK_SLOTS: tuple[dict[str, Any], ...] = (
     {'id': 'messages', 'title': '闹钟留言', 'color': '#f5c04a', 'desc': '闹钟 / 家庭留言 / 吃药提醒', 'plugin_dep': None},
     {'id': 'server', 'title': '服务器', 'color': '#5ab8ff', 'desc': '哪吒探针服务器监控', 'plugin_dep': 'monitor'},
     {'id': 'tutor', 'title': 'AI讲题', 'color': '#a78bfa', 'desc': '拍照识题分步讲解', 'plugin_dep': 'tutor'},
+    {'id': 'android', 'title': '安卓', 'color': '#34d399', 'desc': '切换到 Waydroid 安卓系统', 'plugin_dep': 'android'},
     {'id': 'settings', 'title': '设置', 'color': '#a3aec2', 'desc': '亮度、主题、网络与音量', 'plugin_dep': None},
 )
 
