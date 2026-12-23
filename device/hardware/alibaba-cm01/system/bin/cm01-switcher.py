@@ -53,10 +53,12 @@ def _get_status() -> dict:
                     break
     except Exception:
         pass
+    frozen = container == "FROZEN"
     return {
         "session": session,
         "container": container,
-        "running": session == "RUNNING",
+        "running": session == "RUNNING" and not frozen,
+        "frozen": frozen,
         "ip": ip,
         "mem_available": mem_avail,
         "busy": _BUSY["active"],
@@ -99,12 +101,14 @@ INDEX_HTML = """<!DOCTYPE html>
   .status{background:#0f172a;border-radius:14px;padding:16px;margin-bottom:20px;font-size:15px;line-height:1.8}
   .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:13px}
   .on{background:#14532d;color:#86efac}
+  .warm{background:#713f12;color:#fde047}
   .off{background:#1e3a8a;color:#93c5fd}
-  button{width:100%;border:0;border-radius:14px;padding:18px;font-size:18px;font-weight:600;margin-top:12px;cursor:pointer;transition:opacity .15s}
+  button{width:100%;border:0;border-radius:14px;padding:16px;font-size:17px;font-weight:600;margin-top:10px;cursor:pointer;transition:opacity .15s}
   button:active{opacity:.8}
   button:disabled{opacity:.45;cursor:not-allowed}
   .btn-android{background:#10b981;color:#052e16}
   .btn-home{background:#3b82f6;color:#eff6ff}
+  .btn-hard{background:#334155;color:#e2e8f0;font-size:15px;padding:13px}
   .msg{margin-top:14px;min-height:22px;font-size:14px;color:#cbd5e1;text-align:center}
   .tip{margin-top:18px;padding-top:14px;border-top:1px solid #334155;font-size:12px;color:#94a3b8;line-height:1.6}
   code{background:#0f172a;padding:2px 6px;border-radius:6px;color:#e2e8f0}
@@ -113,13 +117,14 @@ INDEX_HTML = """<!DOCTYPE html>
 <body>
 <div class="card">
   <h1>CM-01 双系统切换</h1>
-  <p class="sub">ThinkSmart 桌面 ⇄ Android (Waydroid GAPPS)</p>
+  <p class="sub">ThinkSmart 桌面 ⇄ Android (Waydroid 热切)</p>
   <div class="status" id="st">正在读取状态…</div>
   <button class="btn-android" id="btnStart" onclick="act('start')">切换到 Android (Waydroid)</button>
-  <button class="btn-home" id="btnStop" onclick="act('stop')">切换回 ThinkSmart 桌面</button>
+  <button class="btn-home" id="btnStop" onclick="act('stop')">切回 ThinkSmart 桌面（冻结秒开）</button>
+  <button class="btn-hard" id="btnHard" onclick="act('stop-hard')">彻底关闭 Android 释放内存</button>
   <div class="msg" id="msg"></div>
   <div class="tip">
-    安卓内一键回桌面：在安卓浏览器打开 <code>http://192.168.240.1:18099/back</code>，然后点“添加快捷方式”。
+    安卓内一键回桌面：在安卓浏览器打开当前地址的 <code>/back</code> 页面，然后点“添加快捷方式”。
   </div>
 </div>
 <script>
@@ -127,28 +132,28 @@ async function refresh(){
   try{
     const r=await fetch('/api/status',{cache:'no-store'});
     const d=await r.json();
-    const badge=d.running?'<span class="badge on">Android 运行中</span>':'<span class="badge off">ThinkSmart 桌面</span>';
+    const badge=d.running
+      ?'<span class="badge on">Android 运行中</span>'
+      :(d.frozen?'<span class="badge warm">Android 已休眠（秒开）</span>':'<span class="badge off">ThinkSmart 桌面</span>');
     document.getElementById('st').innerHTML=
       '当前画面：'+badge+'<br>'+
       '容器状态：'+(d.container||'-')+(d.ip&&d.ip!=='UNKNOWN'?'（'+d.ip+'）':'')+'<br>'+
       '可用内存：'+(d.mem_available||'-');
-    document.getElementById('btnStart').disabled=d.busy;
-    document.getElementById('btnStop').disabled=d.busy;
+    ['btnStart','btnStop','btnHard'].forEach(id=>{document.getElementById(id).disabled=d.busy;});
     if(d.busy){
-      document.getElementById('msg').textContent=d.busy_action==='start'?'正在启动 Android，请稍候…':(d.busy_action==='launch'?'正在启动安卓应用，请稍候…':'正在切回 ThinkSmart 桌面…');
+      const m={start:'正在唤醒/启动 Android…',launch:'正在启动安卓应用…',stop:'正在冻结并切回桌面…','stop-hard':'正在彻底停止 Android…',prewarm:'正在后台预热 Android…'};
+      document.getElementById('msg').textContent=m[d.busy_action]||'正在执行切换…';
     }
   }catch(e){
     document.getElementById('st').textContent='状态读取失败';
   }
 }
 async function act(a){
-  document.getElementById('msg').textContent=a==='start'?'正在启动 Android，请稍候…':'正在切回 ThinkSmart 桌面…';
-  document.getElementById('btnStart').disabled=true;
-  document.getElementById('btnStop').disabled=true;
+  ['btnStart','btnStop','btnHard'].forEach(id=>{document.getElementById(id).disabled=true;});
   try{
     await fetch('/api/'+a,{method:'POST'});
   }catch(e){}
-  setTimeout(refresh,1500);
+  setTimeout(refresh,1200);
 }
 refresh();
 setInterval(refresh,3000);
@@ -166,7 +171,7 @@ BACK_HTML = """<!DOCTYPE html>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:sans-serif;text-align:center}</style>
 </head>
-<body><div><h2>正在切回 ThinkSmart 桌面…</h2><p style="color:#94a3b8">Android 正在停止并释放内存</p></div></body>
+<body><div><h2>正在切回 ThinkSmart 桌面…</h2><p style="color:#94a3b8">Android 已冻结待命，下次可秒开</p></div></body>
 </html>
 """
 
@@ -231,6 +236,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/stop":
             ok = _run_action("stop")
             self._send(200 if ok else 409, json.dumps({"ok": ok, "action": "stop"}).encode("utf-8"), "application/json")
+        elif path == "/api/stop-hard":
+            ok = _run_action("stop-hard")
+            self._send(200 if ok else 409, json.dumps({"ok": ok, "action": "stop-hard"}).encode("utf-8"), "application/json")
+        elif path == "/api/prewarm":
+            ok = _run_action("prewarm")
+            self._send(200 if ok else 409, json.dumps({"ok": ok, "action": "prewarm"}).encode("utf-8"), "application/json")
         elif path == "/api/launch":
             data = self._read_json_body()
             pkg = validate_package(data.get("package", ""))

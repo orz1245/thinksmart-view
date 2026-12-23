@@ -5,6 +5,7 @@ USER_NAME="ubuntu"
 XDG_DIR="/run/user/1000"
 WL_DISP="wayland-1"
 DBUS_ADDR="unix:path=${XDG_DIR}/bus"
+TUNE_STAMP="/tmp/cm01-waydroid-tuned"
 
 run_as_user() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -22,23 +23,88 @@ run_root() {
     fi
 }
 
-start_session() {
-    run_root systemctl start waydroid-container.service
-    st="$(waydroid status 2>&1 || true)"
-    if ! echo "$st" | grep -q 'Session:.*RUNNING'; then
-        run_as_user "nohup waydroid session start </dev/null >/tmp/waydroid-session.log 2>&1 &"
-        i=0
-        while [ "$i" -lt 40 ]; do
-            st="$(waydroid status 2>&1 || true)"
-            if echo "$st" | grep -q 'Session:.*RUNNING' && echo "$st" | grep -q 'Container:.*RUNNING'; then
-                break
-            fi
-            sleep 1
-            i=$((i + 1))
-        done
+get_wd_status() {
+    waydroid status 2>&1 || true
+}
+
+tune_once() {
+    if [ -f "$TUNE_STAMP" ]; then
+        return 0
     fi
-    run_as_user "nohup waydroid prop set persist.waydroid.multi_windows false </dev/null >/dev/null 2>&1 || true"
-    run_as_user "nohup waydroid show-full-ui </dev/null >/tmp/waydroid-ui.log 2>&1 &"
+    run_as_user "waydroid prop set persist.waydroid.multi_windows false >/dev/null 2>&1 || true"
+    run_root waydroid shell -- sh -c '
+        settings put global window_animation_scale 0
+        settings put global transition_animation_scale 0
+        settings put global animator_duration_scale 0
+    ' >/dev/null 2>&1 || true
+    touch "$TUNE_STAMP" 2>/dev/null || true
+}
+
+wait_boot_completed() {
+    i=0
+    while [ "$i" -lt 90 ]; do
+        bc="$(run_root waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+        if [ "$bc" = "1" ]; then
+            return 0
+        fi
+        sleep 0.4
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# Ensures Waydroid session & container are RUNNING (unfreezing instantaneously if FROZEN).
+# Sets WAS_COLD=1 when a cold boot was required, 0 when already warm/frozen.
+ensure_running() {
+    WAS_COLD=0
+    st="$(get_wd_status)"
+
+    if echo "$st" | grep -q 'Container:.*FROZEN'; then
+        run_root waydroid container unfreeze >/dev/null 2>&1 || true
+        if echo "$st" | grep -q 'Session:.*RUNNING'; then
+            return 0
+        fi
+    fi
+
+    if echo "$st" | grep -q 'Session:.*RUNNING' && echo "$st" | grep -q 'Container:.*RUNNING'; then
+        return 0
+    fi
+
+    WAS_COLD=1
+    run_root systemctl start waydroid-container.service
+    run_as_user "nohup waydroid session start </dev/null >/tmp/waydroid-session.log 2>&1 &"
+    i=0
+    while [ "$i" -lt 120 ]; do
+        st="$(get_wd_status)"
+        if echo "$st" | grep -q 'Session:.*RUNNING' && echo "$st" | grep -q 'Container:.*RUNNING'; then
+            break
+        fi
+        sleep 0.3
+        i=$((i + 1))
+    done
+    tune_once
+}
+
+freeze_waydroid() {
+    st="$(get_wd_status)"
+    if echo "$st" | grep -q 'Container:.*RUNNING'; then
+        # Hide UI window first so ThinkSmart Kiosk is immediately visible, then freeze container (0% CPU).
+        pkill -f 'waydroid.*show-full-ui' >/dev/null 2>&1 || true
+        if run_root waydroid container freeze >/dev/null 2>&1; then
+            return 0
+        fi
+    elif echo "$st" | grep -q 'Container:.*FROZEN'; then
+        return 0
+    fi
+    # Fallback to hard stop if freeze is unsupported by the kernel cgroup freezer.
+    hard_stop
+}
+
+hard_stop() {
+    pkill -f 'waydroid.*show-full-ui' >/dev/null 2>&1 || true
+    run_as_user "waydroid session stop" >/dev/null 2>&1 || true
+    run_root waydroid container stop >/dev/null 2>&1 || true
+    rm -f "$TUNE_STAMP" 2>/dev/null || true
 }
 
 is_valid_pkg() {
@@ -48,9 +114,9 @@ is_valid_pkg() {
 cmd="${1:-status}"
 case "$cmd" in
     start)
-        start_session
-        sleep 2
-        waydroid status
+        ensure_running
+        run_as_user "nohup waydroid show-full-ui </dev/null >/tmp/waydroid-ui.log 2>&1 &"
+        waydroid status || true
         ;;
     launch)
         shift
@@ -59,21 +125,33 @@ case "$cmd" in
             echo "Invalid Android package name: $pkg" >&2
             exit 1
         fi
-        start_session
-        i=0
-        while [ "$i" -lt 35 ]; do
-            bc="$(waydroid shell -- getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
-            if [ "$bc" = "1" ]; then
-                break
-            fi
-            sleep 1
-            i=$((i + 1))
-        done
+        ensure_running
+        if [ "$WAS_COLD" -eq 1 ]; then
+            wait_boot_completed || true
+        fi
         run_as_user "waydroid app launch '$pkg'"
         ;;
+    prewarm)
+        ensure_running
+        wait_boot_completed || true
+        freeze_waydroid
+        waydroid status || true
+        ;;
+    freeze)
+        freeze_waydroid
+        waydroid status || true
+        ;;
     stop)
-        run_as_user "waydroid session stop" || true
-        run_root waydroid container stop || true
+        shift || true
+        if [ "${1:-}" = "--hard" ]; then
+            hard_stop
+        else
+            freeze_waydroid
+        fi
+        waydroid status || true
+        ;;
+    stop-hard)
+        hard_stop
         waydroid status || true
         ;;
     status)
@@ -95,7 +173,7 @@ case "$cmd" in
         run_as_user "waydroid app install '$apk'"
         ;;
     *)
-        echo "Usage: cm01-waydroid {start|stop|status|launch <pkg>|install <apk>}" >&2
+        echo "Usage: cm01-waydroid {start|stop [--hard]|stop-hard|freeze|prewarm|status|launch <pkg>|install <apk>}" >&2
         exit 1
         ;;
 esac
