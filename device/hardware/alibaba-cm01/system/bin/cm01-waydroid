@@ -142,12 +142,7 @@ case "$cmd" in
         waydroid status || true
         ;;
     stop)
-        shift || true
-        if [ "${1:-}" = "--hard" ]; then
-            hard_stop
-        else
-            freeze_waydroid
-        fi
+        hard_stop
         waydroid status || true
         ;;
     stop-hard)

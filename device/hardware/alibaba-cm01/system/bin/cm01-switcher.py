@@ -120,7 +120,7 @@ INDEX_HTML = """<!DOCTYPE html>
   <p class="sub">ThinkSmart 桌面 ⇄ Android (Waydroid 热切)</p>
   <div class="status" id="st">正在读取状态…</div>
   <button class="btn-android" id="btnStart" onclick="act('start')">切换到 Android (Waydroid)</button>
-  <button class="btn-home" id="btnStop" onclick="act('stop')">切回 ThinkSmart 桌面（冻结秒开）</button>
+  <button class="btn-home" id="btnStop" onclick="act('stop')">切回 ThinkSmart 桌面（释放内存）</button>
   <button class="btn-hard" id="btnHard" onclick="act('stop-hard')">彻底关闭 Android 释放内存</button>
   <div class="msg" id="msg"></div>
   <div class="tip">
@@ -141,7 +141,7 @@ async function refresh(){
       '可用内存：'+(d.mem_available||'-');
     ['btnStart','btnStop','btnHard'].forEach(id=>{document.getElementById(id).disabled=d.busy;});
     if(d.busy){
-      const m={start:'正在唤醒/启动 Android…',launch:'正在启动安卓应用…',stop:'正在冻结并切回桌面…','stop-hard':'正在彻底停止 Android…',prewarm:'正在后台预热 Android…'};
+      const m={start:'正在唤醒/启动 Android…',launch:'正在启动安卓应用…',stop:'正在切回桌面并释放内存…','stop-hard':'正在彻底停止 Android…',prewarm:'正在后台预热 Android…'};
       document.getElementById('msg').textContent=m[d.busy_action]||'正在执行切换…';
     }
   }catch(e){
@@ -171,7 +171,7 @@ BACK_HTML = """<!DOCTYPE html>
 <link rel="icon" type="image/png" href="/icon.png">
 <style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:sans-serif;text-align:center}</style>
 </head>
-<body><div><h2>正在切回 ThinkSmart 桌面…</h2><p style="color:#94a3b8">Android 已冻结待命，下次可秒开</p></div></body>
+<body><div><h2>正在切回 ThinkSmart 桌面…</h2><p style="color:#94a3b8">Android 正在停止并释放内存</p></div></body>
 </html>
 """
 
