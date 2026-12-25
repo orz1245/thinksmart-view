@@ -95,22 +95,22 @@ INDEX_HTML = """<!DOCTYPE html>
 <style>
   *{box-sizing:border-box}
   body{margin:0;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC",sans-serif;background:#0f172a;color:#f8fafc;min-height:100vh;display:flex;align-items:center;justify-content:center}
-  .card{width:100%;max-width:440px;background:#1e293b;border-radius:20px;padding:28px;box-shadow:0 20px 40px rgba(0,0,0,.35)}
-  h1{margin:0 0 8px;font-size:24px;font-weight:700}
-  .sub{margin:0 0 20px;color:#94a3b8;font-size:14px}
-  .status{background:#0f172a;border-radius:14px;padding:16px;margin-bottom:20px;font-size:15px;line-height:1.8}
-  .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:13px}
+  .card{width:100%;max-width:500px;background:#1e293b;border-radius:26px;padding:34px;border:1px solid rgba(255,255,255,.1);box-shadow:0 24px 48px rgba(0,0,0,.4)}
+  h1{margin:0 0 10px;font-size:28px;font-weight:700}
+  .sub{margin:0 0 22px;color:#94a3b8;font-size:16px}
+  .status{background:#0f172a;border-radius:18px;padding:18px 20px;margin-bottom:22px;font-size:17px;line-height:1.9}
+  .badge{display:inline-block;padding:3px 12px;border-radius:999px;font-weight:700;font-size:15px}
   .on{background:#14532d;color:#86efac}
   .warm{background:#713f12;color:#fde047}
   .off{background:#1e3a8a;color:#93c5fd}
-  button{width:100%;border:0;border-radius:14px;padding:16px;font-size:17px;font-weight:600;margin-top:10px;cursor:pointer;transition:opacity .15s}
+  button{width:100%;border:0;border-radius:16px;padding:18px;font-size:20px;font-weight:700;margin-top:12px;cursor:pointer;transition:opacity .15s}
   button:active{opacity:.8}
   button:disabled{opacity:.45;cursor:not-allowed}
-  .btn-android{background:#10b981;color:#052e16}
+  .btn-android{background:#10b981;color:#ffffff}
   .btn-home{background:#3b82f6;color:#eff6ff}
-  .btn-hard{background:#334155;color:#e2e8f0;font-size:15px;padding:13px}
-  .msg{margin-top:14px;min-height:22px;font-size:14px;color:#cbd5e1;text-align:center}
-  .tip{margin-top:18px;padding-top:14px;border-top:1px solid #334155;font-size:12px;color:#94a3b8;line-height:1.6}
+  .btn-hard{background:#334155;color:#e2e8f0;font-size:17px;padding:14px}
+  .msg{margin-top:16px;min-height:24px;font-size:16px;color:#cbd5e1;text-align:center}
+  .tip{margin-top:20px;padding-top:16px;border-top:1px solid #334155;font-size:14px;color:#94a3b8;line-height:1.6}
   code{background:#0f172a;padding:2px 6px;border-radius:6px;color:#e2e8f0}
 </style>
 </head>
@@ -169,9 +169,19 @@ BACK_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>回ThinkSmart</title>
 <link rel="icon" type="image/png" href="/icon.png">
-<style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:sans-serif;text-align:center}</style>
+<style>
+  *{box-sizing:border-box}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  body{margin:0;min-height:100vh;padding:24px;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 35%,#142a4a,#060a12);color:#f4f7fc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC",sans-serif;text-align:center}
+  .card{width:100%;max-width:560px;background:rgba(20,29,48,.96);border-radius:32px;padding:44px 40px;border:1px solid rgba(255,255,255,.12);box-shadow:0 32px 72px rgba(0,0,0,.55)}
+  .ring{position:relative;width:84px;height:84px;margin:0 auto 26px;display:flex;align-items:center;justify-content:center}
+  .ring::before{content:"";position:absolute;inset:0;border-radius:50%;border:5px solid rgba(96,165,250,.22);border-top-color:#60a5fa;animation:spin .9s linear infinite}
+  .ring svg{width:38px;height:38px;color:#93c5fd}
+  h2{margin:0 0 12px;font-size:34px;line-height:1.25;font-weight:700}
+  p{margin:0;font-size:21px;line-height:1.45;color:#9aa7bd}
+</style>
 </head>
-<body><div><h2>正在切回 ThinkSmart 桌面…</h2><p style="color:#94a3b8">Android 正在停止并释放内存</p></div></body>
+<body><div class="card"><div class="ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-6.5L20 11v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="M9.5 20.5v-6h5v6"/></svg></div><h2>正在切回 ThinkSmart 桌面…</h2><p>Android 正在安全停止并释放内存，请稍候…</p></div></body>
 </html>
 """
 
