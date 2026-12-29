@@ -300,6 +300,8 @@ class ScheduleCheckinSceneBroadcastEndToEndTests(unittest.TestCase):
                                         '3': ['英语', '语文', '数学', '体育', '信息', '音乐'],
                                     },
                                 }
+                                # Claude r108: the example it comes with is nobody's timetable, the first import just goes in
+                                self.assertEqual((await cli.post('/home/schedule', json=imp_body)).status, 200)
                                 # Claude r70: replacing a timetable that already has classes waits for the user's yes
                                 r_imp_nc = await cli.post('/home/schedule', json=imp_body)
                                 self.assertEqual(r_imp_nc.status, 409)
@@ -510,7 +512,7 @@ class ScheduleCheckinSceneBroadcastEndToEndTests(unittest.TestCase):
                             self.assertEqual(fc.volume, 35)
                             self.assertEqual(fc.screen.blanked, 1)
                             self.assertEqual(fc.screen_phase, 'blank')
-                            dispatch_mock.assert_awaited_with('self.music.play', {'query': '雨声', 'sleep_minutes': 30})
+                            dispatch_mock.assert_awaited_with('self.music.play', {'query': '雨声', 'sleep_minutes': 30, 'volume': 35})
 
                             # Morning macro: wakes screen, restores saved prev_volume 65, speaks brief
                             mo = await cli.post('/device/scene', json={'scene': 'morning'})
@@ -581,6 +583,7 @@ class ScheduleCheckinSceneBroadcastEndToEndTests(unittest.TestCase):
             c._ticker_wake = asyncio.Event()
             c._ring_state_path = lambda: Path('/tmp/nonexistent-r68-ring-vol.json')
             c._say_internal_blocked = lambda: False
+            c._muse_plugin_enabled = lambda: True
 
             async def _fake_speech(_text):
                 return _wav_bytes(0.05)

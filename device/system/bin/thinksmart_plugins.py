@@ -92,7 +92,8 @@ GROUP_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 PLUGIN_SPECS = (
-    # Group 1: background systemd services (stop/disable frees RAM & CPU)
+    # Group 1: background systemd services (stop/disable frees RAM & CPU). est_mb: what switching it off saves
+    # (measured 2026-12-23, r109). on_demand: it only runs while somebody uses it, so switching it off saves nothing.
     {
         'id': 'tutor',
         'kind': 'service',
@@ -101,7 +102,8 @@ PLUGIN_SPECS = (
         'desc': '拍题后大屏一步步讲，还有伴写和错题本',
         'scope': 'system',
         'units': ('thinksmart-tutor.socket', 'thinksmart-tutor.service'),
-        'est_mb': 45,
+        'est_mb': 0,
+        'on_demand': '用到才启动，平时不占内存',
         'default': True,
         'mcp_tools': ('self.tutor.explain', 'self.tutor.dictation'),
         'nav_pages': ('tutor',),
@@ -114,10 +116,10 @@ PLUGIN_SPECS = (
         'kind': 'service',
         'group': 'services',
         'name': '服务器监控',
-        'desc': '在大屏上看哪吒面板里的服务器',
+        'desc': '在大屏上看哪吒服务器与 Uptime Kuma 服务监控',
         'scope': 'system',
         'units': ('thinksmart-monitor.service',),
-        'est_mb': 37,
+        'est_mb': 29,
         'default': True,
         'mcp_tools': ('self.server.status',),
         'nav_pages': ('server',),
@@ -133,7 +135,7 @@ PLUGIN_SPECS = (
         'desc': '用摄像头看坐姿和专注，提醒孩子',
         'scope': 'system',
         'units': ('thinksmart-study.service',),
-        'est_mb': 34,
+        'est_mb': 28,
         'default': True,
         'mcp_tools': ('self.study.summary',),
         'nav_pages': (),
@@ -254,6 +256,22 @@ PLUGIN_SPECS = (
         'admin_view': 'remote-mic',
         'port': 0,
     },
+    {
+        'id': 'market',
+        'kind': 'feature',
+        'group': 'family',
+        'name': '金融行情',
+        'desc': '自选行情、走势图和行情屏保，打开时才取数',
+        'scope': 'feature',
+        'units': (),
+        'est_mb': 0,
+        'default': False,
+        'mcp_tools': (),
+        'nav_pages': ('market',),
+        'home_tile': 'market',
+        'admin_view': 'market',
+        'port': 0,
+    },
     # Group 2: toolbox (5 features)
     {
         'id': 'calc',
@@ -297,7 +315,7 @@ PLUGIN_SPECS = (
         'units': (),
         'est_mb': 0,
         'default': True,
-        'mcp_tools': (),
+        'mcp_tools': ('self.home.schedule',),
         'nav_pages': ('schedule',),
         'home_tile': '',
         'admin_view': '',
@@ -418,7 +436,7 @@ PLUGIN_SPECS = (
         'units': (),
         'est_mb': 0,
         'default': True,
-        'mcp_tools': (),
+        'mcp_tools': ('self.home.checkin',),
         'nav_pages': ('checkins',),
         'home_tile': '',
         'admin_view': '',
@@ -615,6 +633,8 @@ _NAV_PAGE_ALIASES = {
     'countdowns': 'countdown', '倒数日': 'countdown',
     'photo': 'photos', 'gallery': 'photos', 'photoframe': 'photos',
     '相框': 'photos', '电子相框': 'photos', '相册': 'photos', '家庭相册': 'photos',
+    'markets': 'market', 'stock': 'market', 'stocks': 'market', 'finance': 'market', 'quote': 'market', 'quotes': 'market',
+    '行情': 'market', '金融行情': 'market', '行情看板': 'market', '股票': 'market', '股市': 'market', '大盘': 'market', '自选股': 'market',
 }
 
 
@@ -635,6 +655,7 @@ def plugin_for_nav_page(page: str) -> str | None:
         ('计时', 'timer'), ('专注', 'timer'), ('睡眠', 'sleep'), ('助眠', 'sleep'),
         ('闹钟', 'alarms'), ('吃药', 'checkins'), ('打卡', 'checkins'), ('倒数日', 'countdown'),
         ('相框', 'photos'), ('相册', 'photos'), ('照片', 'photos'),
+        ('行情', 'market'), ('股票', 'market'), ('股市', 'market'), ('大盘', 'market'), ('期货', 'market'), ('自选股', 'market'),
         ('工具箱', 'tools'),
     ):
         if kw in raw:
@@ -667,6 +688,7 @@ def build_local_status(flags: dict[str, bool] | None = None, path: str | Path | 
             'scope': spec['scope'],
             'units': list(spec['units']),
             'est_mb': spec['est_mb'],
+            'on_demand': spec.get('on_demand', ''),
             'enabled': en,
             'effective': eff_en,
             'installed': True if spec['kind'] != 'service' else None,

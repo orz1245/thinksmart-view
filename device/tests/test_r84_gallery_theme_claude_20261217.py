@@ -116,7 +116,8 @@ class GalleryCatalogTests(unittest.TestCase):
         _, _, msg3 = t.apply_theme_update(up2, {'theme_id': 'gallery', 'backdrop': 'photos'})
         self.assertIn('大屏马上跟着变', msg3)
         _, _, msg4 = t.apply_theme_update(up2, {'theme_id': 'classic', 'dock_order': t.default_dock_order('classic')})
-        self.assertIn('换上这个主题后生效', msg4)
+        self.assertIn('所有主题共用', msg4)
+        self.assertIn('大屏即将自动刷新', msg4)
         for bad in ({'theme_id': 'classic', 'backdrop': 'photos'}, {'theme_id': 'gallery', 'backdrop': 'sky'},
                     {'theme_id': 'gallery', 'backdrop': 3}, {'theme_id': 'gallery', 'backdrop_x': 'photos'}):
             res, e, _ = t.apply_theme_update(cfg, bad)
@@ -153,18 +154,17 @@ class GalleryHomePageTests(unittest.TestCase):
         self.html = (HOME_WEB / 'index.html').read_text(encoding='utf-8')
         self.js = GALLERY_JS.read_text(encoding='utf-8')
 
-    def test_06_loaded_once_after_the_page_scripts(self):
-        tag = '<script src="/gallery.js"></script>'
-        self.assertEqual(self.html.count(tag), 1)
-        # 2026-12-17 Claude r85：小伙伴主题（buddy.js）紧跟在画报后面加载，也是主页的最后
-        self.assertRegex(self.html.rstrip(), re.escape(tag) + r'\n(?:<script src="/buddy\.js"></script>\n)?</body>\n</html>$',
-                         '画报要在主页所有脚本之后加载')
+    def test_06_loaded_only_for_active_theme(self):
+        self.assertNotIn('<script src="/gallery.js"></script>', self.html)
+        self.assertIn("name === 'gallery' || name === 'photo_frame'", self.html)
+        self.assertIn('part.load(active)', self.html)
+        self.assertIn('document.currentScript.mountHomePart', self.js)
         self.assertEqual(self.html.count('<script src="/study_tools.js"></script>'), 1)
         self.assertIn("if (typeof tsGalleryOnState === 'function') tsGalleryOnState();", self.html)
         self.assertIn("(typeof tsGalleryHoldsSaver === 'function' && tsGalleryHoldsSaver())", self.html)
         self.assertIn('post({ saverHold: { focus, night, muse, photo: photoHeld, museOpen, gallery } });', self.html)
         ov = OVERLAY_JS.read_text(encoding='utf-8')
-        self.assertIn('const homeSoftHold = homeVisNow && !!svHold.gallery;', ov)
+        self.assertIn("cfg.scheduled === undefined && !!svHold.gallery", ov)
         self.assertIn('busyOrBlocked || homeHold || homeSoftHold ||', ov)
         m = re.search(r'^\s*svHoldWanted = (.*);$', ov, re.M)
         self.assertIsNotNone(m)
@@ -175,7 +175,8 @@ class GalleryHomePageTests(unittest.TestCase):
         # 画报用到的主页函数都还在（改名了这里会红）
         for fn in ('musicAct', 'openWeatherPage', 'openMessages', 'openCountdownPage', 'syncSaverHold', 'upItems',
                    'pfBuildSlides', 'pfPreload', 'pfPhotoUrl', 'pfMakeBackdrop', 'pfMemoryYears', 'pfFmtTaken', 'safeCover', 'wKind'):
-            self.assertRegex(self.html, rf'(function|const) {fn}\b', fn)
+            source = (HOME_WEB / 'photo_core.js').read_text('utf-8') if fn.startswith('pf') else self.html
+            self.assertRegex(source, rf'(function|const) {fn}\b', fn)
         for v in ('lastWeatherBase', 'sunTimes'):
             self.assertRegex(self.html, rf'let [^;\n]*\b{v}\b', v)
 
@@ -216,7 +217,7 @@ class GalleryHomePageTests(unittest.TestCase):
         self.assertEqual((m.group(1), m.group(2)), (mb.group(3), mb.group(4)), '画报的夜里要和熄屏程序一致')
         self.assertIn('const MIN_SEC = 30;', self.js)
         self.assertIn('const COVER_CROP = 0.07;', self.js)
-        self.assertIn("kind = crop <= 0.07 ? 'cover' : 'fit';", self.html, '相框的铺满规则变了，画报要跟着改')
+        self.assertIn("kind = crop <= 0.07 ? 'cover' : 'fit';", (HOME_WEB / 'photo_frame.js').read_text('utf-8'), '相框的铺满规则变了，画报要跟着改')
         self.assertIn('const UI_MS = 8000;', self.js)
         # 夜里的副标题只写真正的闹钟：提醒、倒计时、吃药提醒（家里服务用这个前缀）都不写
         self.assertIn("a.kind === 'alarm' && !String(a.label || '').startswith('吃药提醒')".replace('startswith', 'startsWith'), self.js)
@@ -280,7 +281,7 @@ class GallerySaverSimTests(unittest.TestCase):
         self.assertTrue(g['blank'] and g['dim'], '到了熄屏时间照常熄屏')
         self.assertTrue(g['after'], '换回经典桌面 / 进了夜里，屏保照常')
         self.assertTrue(g['sub'], '开着别的页面时照常进屏保')
-        self.assertEqual(g['photo'], {'saver': False, 'holds': [True]})
+        self.assertEqual(g['photo'], {'saver': False, 'holds': []})
 
 
 class GalleryAdminStoreTests(unittest.TestCase):

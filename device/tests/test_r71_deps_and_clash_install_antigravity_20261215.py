@@ -192,7 +192,9 @@ class MuseDepsAndInstallParityTests(unittest.TestCase):
 
             with mock.patch.object(ctl, '_find_uv_bin', return_value='/usr/bin/uv'), \
                     mock.patch.object(ctl, '_sdk_spec', return_value='musegadget'), \
-                    mock.patch.object(ctl, '_run_cmd', side_effect=fake_run):
+                    mock.patch.object(ctl, '_ctl_run_dir', return_value=Path(td) / 'run'), \
+                    mock.patch.object(ctl.shutil, 'disk_usage', return_value=types.SimpleNamespace(free=1 << 30)), \
+                    mock.patch.object(ctl, '_run_cmd', side_effect=fake_run):      # its own lock, not the one in /run
                 ok, msg = ctl._install_venv_atomic(venv_dir, '')
             self.assertTrue(ok, msg)
             cli_txt = (venv_dir / 'bin' / 'musegadget').read_text(encoding='utf-8')
@@ -310,6 +312,7 @@ class SystemDepsCheckAndRepairTests(unittest.TestCase):
 
             blobs = {
                 'uxplay': b'\x7fELF-uxplay-bin',
+                'libview_profile_7504d4d4398c83e3.so': b'\x7fELF-profile',
                 'libuxplay_autorotate.so': b'\x7fELF-autorotate-so',
                 'libspa-codec-bluez5-aac.so': b'\x7fELF-aac-so',
             }
@@ -353,6 +356,7 @@ class SystemDepsCheckAndRepairTests(unittest.TestCase):
             self.assertIn('include-system-site-packages = true', (root_p / 'opt' / 'thinksmart-addons' / 'venv' / 'pyvenv.cfg').read_text(encoding='utf-8'))
             self.assertTrue((root_p / 'etc' / 'modules-load.d' / 'thinksmart-i2c.conf').is_file())
             self.assertTrue((root_p / 'usr' / 'local' / 'bin' / 'uxplay').is_file())
+            self.assertTrue((root_p / 'usr' / 'local' / 'lib' / 'libview_profile_7504d4d4398c83e3.so').is_file())
             self.assertTrue((root_p / 'usr' / 'local' / 'lib' / 'libuxplay_autorotate.so').is_file())
             self.assertTrue((root_p / 'home' / 'ubuntu' / 'xiaozhi-hub-server' / 'main' / 'xiaozhi-server' / '.venv' / 'bin' / 'python').is_file())
 

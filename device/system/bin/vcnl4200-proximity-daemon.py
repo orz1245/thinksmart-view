@@ -17,6 +17,7 @@ import stat
 import threading
 import logging
 from pathlib import Path
+from thinksmart_display import als_lux, hint_brightness, panel_backlight, PANEL_CALIBRATION, stamp_als_sample
 
 # Configuration
 I2C_BUS = 0
@@ -143,8 +144,8 @@ def read_wake_brightness(now=None) -> int:
             mode = m
     except Exception:
         pass
-    b = hint.get("brightness")
-    valid_b = type(b) in (int, float) and math.isfinite(b) and 0 <= b <= 100
+    b = hint_brightness(hint)
+    valid_b = b is not None
     anchor_b = b if valid_b else 100
     anchor = mode.get("anchor")
     is_auto = mode.get("auto") is True and type(anchor) in (int, float) and anchor == anchor_b
@@ -152,9 +153,8 @@ def read_wake_brightness(now=None) -> int:
     if is_auto and mode and MODE_PATH.is_file():
         try:
             als_d = json.loads(_read_small_text(ALS_RESULT, 4096))
-            ref_ts = time.time() if now is None else now
-            if isinstance(als_d, dict) and _num(als_d.get("lux")) and _num(als_d.get("at")) and 0.0 <= float(als_d["lux"]) <= 2000.0 and -2.0 <= ref_ts - als_d["at"] <= 15.0:
-                lux = max(0.0, float(als_d["lux"]))
+            lux = als_lux(als_d, now, wake=True)
+            if lux is not None:
                 pct = float(AUTO_CURVE[-1][1])
                 if lux <= AUTO_CURVE[0][0]:
                     pct = float(AUTO_CURVE[0][1])
@@ -164,11 +164,11 @@ def read_wake_brightness(now=None) -> int:
                             t = (math.log10(lux) - math.log10(x0[0])) / (math.log10(x1[0]) - math.log10(x0[0]))
                             pct = x0[1] + (x1[1] - x0[1]) * t
                             break
-                val = 1400 + round((MAX_BRIGHTNESS - 1400) * max(0.0, min(100.0, pct)) / 100.0)
+                val = panel_backlight(pct)
         except Exception:
             pass
     if not is_auto and valid_b:
-        val = 1400 + round((MAX_BRIGHTNESS - 1400) * max(0, min(100, b)) / 100)
+        val = panel_backlight(b)
     if val is None:
         for p in (USER_BRIGHTNESS_PATH, LEGACY_USER_BRIGHTNESS_PATH):
             try:
@@ -368,6 +368,10 @@ class ProximitySensor:
                 self._ps_hw_known_off = False
                 return
         data = {'lux': raw_u16 * 0.024, 'raw': raw_u16, 'at': time.time()}
+        if PANEL_CALIBRATION is not None:
+            stamp_als_sample(data)
+            data['raw_lux'] = data['lux']
+            data['lux'] = PANEL_CALIBRATION.lux(data['raw_lux'])
         if ALS_RESULT.is_symlink():
             return
         if (
@@ -507,7 +511,7 @@ class ProximitySensor:
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ch:
                     ch.setblocking(False)
-                    ch.sendto(b'{"wake": true}', str(HINT_PATH.parent / 'thinksmart-display.sock'))
+                    ch.sendto(b'{"wake": true, "by": "near"}', str(HINT_PATH.parent / 'thinksmart-display.sock'))
             except OSError:
                 pass
         return woke

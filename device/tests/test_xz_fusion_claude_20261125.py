@@ -43,8 +43,8 @@ class BasePageTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         v2 = CLIENT / 'web/v2'
-        cls.html = (v2 / 'index.html').read_text('utf-8')
-        cls.js = (v2 / 'app.js').read_text('utf-8')
+        cls.html = (v2 / 'index.html').read_text('utf-8') + (v2 / 'settings.html').read_text('utf-8')
+        cls.js = (v2 / 'app.js').read_text('utf-8') + (v2 / 'settings_base.js').read_text('utf-8')
         cls.css = (v2 / 'app.css').read_text('utf-8')
         cls.set = (v2 / 'settings.js').read_text('utf-8')
 
@@ -60,8 +60,9 @@ class BasePageTests(unittest.TestCase):
 
     def test_nine_sections_each_with_its_nav_button(self):
         self.assertEqual(re.findall(r'<button data-sec="(\w+)"', self.html), SECTIONS)
-        self.assertEqual(re.findall(r'<section class="sec(?: on)?" data-sec="(\w+)"', self.html), SECTIONS)
-        chat = self.html[self.html.index('<section class="sec" data-sec="chat">'):]
+        self.assertEqual(re.findall(r'<section class="sec(?: on)?" data-sec="(\w+)"', self.html), [s for s in SECTIONS if s != 'chat'])
+        self.assertIn("$('chatSlot').replaceWith($('chatSection'))", self.js)
+        chat = self.html[self.html.index('<section class="sec" id="chatSection" data-sec="chat">'):]
         chat = chat[:chat.index('</section>')]
         for i in ('modelPill', 'btnMic', 'messages', 'chatEmpty', 'headMeta'):
             self.assertIn(f'id="{i}"', chat)
@@ -82,8 +83,9 @@ class BasePageTests(unittest.TestCase):
                   'displaySleepLinkCard', 'alarmShortcutCard', 'netMonitorCard', 'sleepVolRange', 'sleepShortcutCard'):
             self.assertNotIn(f'id="{i}"', self.html)
         self.assertIn('window.__tsOpenHomeAlarms()', self.js)
-        for k in ('wake_words', 'kws_threshold', 'kws_gain_db', 'kws_score', 'kws_paths', 'wake_verify', 'wake_sound', 'follow_up_seconds', 'asr_engine', 'silence_ms',
-                  'vad_threshold', 'no_voice_close_sec', 'tts_engine', 'edge_voice', 'edge_rate', 'edge_pitch', 'edge_volume', 'openai_speed', 'history', 'max_messages',
+        # r106: no_voice_close_sec is gone from the page, it changed nothing (the talk is kept anyway)
+        for k in ('wake_words', 'kws_threshold', 'kws_gain_db', 'kws_score', 'kws_paths', 'wake_custom_verify', 'wake_verify', 'wake_sound', 'follow_up_seconds', 'asr_engine', 'silence_ms',
+                  'vad_threshold', 'tts_engine', 'edge_voice', 'edge_rate', 'edge_pitch', 'edge_volume', 'openai_speed', 'history', 'max_messages',
                   'summary', 'call_names', 'quality_level', 'play_mode', 'radio_audio_mode', 'max_cache_mb', 'extra_cities', 'interval',
                   'burst_frames', 'burst_gap', 'cooldown', 'min_gap', 'auto_off_hours'):
             self.assertIn(f"'{k}'" if f"'{k}'" in self.set else k, self.set, k)
@@ -138,7 +140,9 @@ class CapsuleTests(unittest.TestCase):
         self.assertEqual(fn.count('.test(q'), 1)
 
     def test_opaque_surfaces_and_class_names(self):
-        css = self.js[self.js.index('2026-11-25 Claude：灵动胶囊'):self.js.index('  `;\n  document.head.appendChild(style);')]
+        a = self.js.index('2026-11-25 Claude：灵动胶囊')
+        css = self.js[a:self.js.index('\n  `;\n', a)]
+        self.assertIn('  document.head.appendChild(style);', self.js[a + len(css):][:400])
         self.assertNotIn('backdrop', css)
         self.assertEqual(re.findall(r'\d+\.\d+px', css), [])
         self.assertLessEqual(set(re.findall(r'font-weight:(\w+)', css)), {'400', '700'})
@@ -165,14 +169,14 @@ class CapsuleTests(unittest.TestCase):
 class HomeDockTests(unittest.TestCase):
     def test_dock_is_one_row_with_photo_frame(self):
         d = json.loads(APPS.read_text('utf-8'))
-        self.assertEqual(len(d['apps']), 12)
+        self.assertEqual(len(d['apps']), 13)      # 12-23 多了「金融行情」
         by = {a['id']: a for a in d['apps']}
         self.assertTrue(by['brightness'].get('hidden'))
         self.assertFalse(by['settings'].get('hidden', False))
         shown = [a['id'] for a in sorted(d['apps'], key=lambda a: a.get('order', 0)) if not a.get('hidden')]
         self.assertGreater(shown.index('settings'), shown.index('tutor'))
         h = HOME_HTML.read_text('utf-8')
-        self.assertEqual(shown, ['xiaozhi', 'muse', 'music', 'photos', 'focus', 'tools', 'messages', 'server', 'tutor', 'settings'])
+        self.assertEqual(shown, ['xiaozhi', 'muse', 'music', 'photos', 'focus', 'tools', 'messages', 'server', 'market', 'tutor', 'settings'])
         self.assertIn("const oneRow = !quick.length && main.length >= 1;", h)
         self.assertIn("const dock10 = !quick.length && main.length >= 10;", h)
         self.assertIn('#dock.dock-row { grid-template-columns: none; grid-auto-flow: column;', h)

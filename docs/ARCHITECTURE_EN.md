@@ -66,6 +66,7 @@ flowchart LR
   - Runs from `/usr/local/bin/thinksmart-study.py`, port `:8094`
 - [`device/kiosk/`](../device/kiosk/), [`device/system/`](../device/system/): full-screen interface, on-screen keyboard, screen-off, dimming, AirPlay, network, plugins, updates and backup tools
   - Run from `/usr/local/bin/` and `/usr/local/sbin/`
+  - Long-running Python services start through `thinksmart_run.py`: the program's syntax tree does not stay in memory, and compiled code is reused only when it matches its source, so they need less memory and start faster. For a new service, copy the `ExecStartPre` and `ExecStart` lines of an existing unit
 - [`device/configs/etc/musegadget/`](../device/configs/etc/musegadget/): the commands Muse can call (`commands.d/`) and the device guide Muse reads
   - Installed to `/etc/musegadget/`; the Muse SDK lives in `/opt/musegadget/venv` and runs as `musegadget.service`
 - [`device/hardware/`](../device/hardware/): per-model hardware overlays (audio, touch, display); see its [README](../device/hardware/README.md)
@@ -79,11 +80,13 @@ flowchart LR
 ### Voice
 
 - Wake words use the Sherpa-ONNX `kws-zh` model, and speech recognition also runs on the device. A toned-pinyin table of 6,764 common Simplified Chinese characters lets custom wake words work at once, with no training
+- After 你好小智 or 你好缪斯 is caught, the on-device recogniser listens again before the screen answers, without any network: first the word itself, then the last 2.4 seconds if the word was not clear. The text decides which of the two was said. The three sensitivity choices (防误醒 fewer false wake-ups, 默认 default, 高灵敏 most sensitive) are whole sets of values kept only in `WAKE_LEVELS` in `thinksmart_wakeword.py`, shared by the settings page, the admin console and the voice client
 - Single characters, repeated sounds and everyday phrases are refused, to avoid false wake-ups. The trial test lasts 18 seconds and is fully separate from normal conversations
 - Echo cancellation uses native WebRTC AEC; audio travels as 64 kbps Opus, and speech is played while it is being generated
 - A set of `self.*` tools controls the screen, music, alarms, photos and more, such as `self.screen.*`, `self.music.*` and `self.alarm.*`
 - Short questions about the time, lunar date, weather, alarms, volume or device status are answered locally, without the LLM and without an entry in the chat history. Longer questions and other cities go to the LLM
 - If you wake it while music is playing, the volume goes down gently first
+- Recording and playback each use their own sound stream. A stream sometimes misses a wake-up from the system and stops, so the voice client watches both: it sends the missing wake-up after about 0.3 seconds, reopens only the stopped stream after 3 seconds, and restarts only if neither helps
 
 ### Wireless mic
 
@@ -100,7 +103,8 @@ flowchart LR
 
 ### Display and screensaver
 
-- The pure black style sets the backlight driver (WLED) to 0; it does not just show a black picture
+- The client and web admin validate both rules in `thinksmart_display.py`. The blanker checks each schedule in local time and measures idle time with a monotonic clock. Showing the screensaver leaves the screen-off deadline unchanged. Screen-off wins ties.
+- The pure black style draws a black picture. Automatic screen-off sets the backlight driver (WLED) to zero. Only a scheduled screen-off can trigger an automatic wake at the end of its window.
 - When a tap closes the screensaver, an invisible layer catches the touch, and `tapguard.js` drops the extra click that the browser sends
 - The screensaver stays away during focus sessions, QR code screens and tutoring
 - Text is at least 15 px everywhere, with clear contrast in light and dark mode
@@ -144,6 +148,13 @@ python tools/sync_device.py --host root@<device-ip> --diff
 
 # Back up, sync the changed files, then check
 python tools/sync_device.py --host root@<device-ip> --apply --verify
+```
+
+The storage chip of a 10-inch screen holds only 4 GB. When it gets full, remove system parts that nothing uses (the steps, and how to undo them, are described at the top of the file):
+
+```bash
+# Only list what each step would free, change nothing
+python tools/slim_device.py --host root@<device-ip>
 ```
 
 Export a backup on the device:

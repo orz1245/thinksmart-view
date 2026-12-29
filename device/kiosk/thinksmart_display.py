@@ -3,12 +3,14 @@ import asyncio
 import json
 import math
 import os
+import re
 import socket
 import stat
 import threading
 import time
 from pathlib import Path
 
+CLIENT_CONFIG_PATH = Path('/home/ubuntu/.config/thinksmart-client/config.json')
 MODE_PATH = Path('/var/lib/thinksmart-monitor/display.json')
 HINT_PATH = Path('/run/user/1000/thinksmart-screen.json')
 ALS_PATH = Path('/run/user/1000/thinksmart-als.json')
@@ -32,6 +34,89 @@ PREVIEW_SOCKET = Path('/run/user/1000/thinksmart-display.sock')
 PREVIEW_TTL = 2.0
 
 
+SCREEN_OFF_MINUTES = (1, 3, 5, 10, 30)
+SCREENSAVER_MINUTES = (1, 2, 3, 5, 10)
+SCREENSAVER_STYLES = ('classic', 'flip', 'photo', 'market', 'muse', 'black')
+SCREEN_OFF_DEFAULT = dict(enabled=True, minutes=5, scheduled=False, start='23:00', end='06:30', wake_at_end=True)
+SAVER_DEFAULT = dict(enabled=True, minutes=2, style='flip', scheduled=False, start='06:30', end='23:00',
+                     brightness_mode='style', brightness=20)
+
+
+def _idle_setting(defaults, minutes, setting, changes):
+    """Validate an entire rule after applying a partial edit. Old rules remain all-day."""
+    out = defaults.copy()
+    for src in (setting, changes):
+        if src is None:
+            continue
+        if not isinstance(src, dict):
+            raise ValueError('请提供有效的屏幕设置')
+        out.update((key, val) for key, val in src.items() if key in defaults)
+    for key, default in defaults.items():
+        if type(out[key]) is not type(default):
+            raise ValueError('设置格式有误，请重新选择')
+    if out['minutes'] not in minutes:
+        raise ValueError('请选择有效的空闲时间')
+    if not all(re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', out[k]) for k in ('start', 'end')):
+        raise ValueError('请用 24 小时制填写开始和结束时间')
+    if out['start'] == out['end']:
+        raise ValueError('开始和结束不能相同，全天生效请关闭指定时段')
+    return out
+
+
+def normalize_screen_off(setting, changes=None):
+    return _idle_setting(SCREEN_OFF_DEFAULT, SCREEN_OFF_MINUTES, setting, changes)
+
+
+def normalize_screensaver(setting, changes=None):
+    # Accept old clients' night_skip flag as a no-op. A saver never owns screen power.
+    out = _idle_setting(SAVER_DEFAULT, SCREENSAVER_MINUTES, setting, changes)
+    if changes and 'night_skip' in changes and type(changes['night_skip']) is not bool:
+        raise ValueError('night_skip must be a bool')
+    if out['style'] not in SCREENSAVER_STYLES:
+        raise ValueError('请选择有效的屏保样式')
+    if out['brightness_mode'] not in ('style', 'system', 'custom') or not 0 <= out['brightness'] <= 100:
+        raise ValueError('请检查屏保亮度设置')
+    return out
+
+
+def stored_rule(normalize, raw):
+    """Recover old preferences without accidentally turning on a disabled or damaged timer."""
+    try:
+        return normalize(raw)
+    except ValueError:
+        safe = normalize(None)
+        if isinstance(raw, dict):
+            for key in safe:
+                if key in raw:
+                    try:
+                        safe = normalize(safe, {key: raw[key]})
+                    except ValueError:
+                        pass
+        safe['enabled'] = False
+        return safe
+
+
+def idle_window(rule):
+    if not rule.get('scheduled'):
+        return None
+    return [int(rule[k][:2]) * 60 + int(rule[k][3:]) for k in ('start', 'end')]
+
+
+def valid_idle_window(window):
+    return (isinstance(window, (list, tuple)) and len(window) == 2 and window[0] != window[1]
+            and all(type(v) is int and 0 <= v < 1440 for v in window))
+
+
+def in_idle_window(window, minute):
+    """Local wall clock, start inclusive, end exclusive. Invalid hints never fire."""
+    if window is None:
+        return True
+    if not valid_idle_window(window):
+        return False
+    start, end = window
+    return start <= minute < end if start <= end else minute >= start or minute < end
+
+
 def valid_level(level):
     return type(level) is int and 0 <= level <= 100
 
@@ -50,6 +135,7 @@ class BrightnessPreview:
         self.channel = None
         self.level = None
         self.received = None
+        self.by = ''        # who sent the last one that lit the screen (Claude r141)
 
     def open(self):
         if os.path.lexists(self.path):
@@ -85,11 +171,11 @@ class BrightnessPreview:
                 data = json.loads(raw)
                 if isinstance(data, dict) and set(data) == {'level'} and valid_level(data['level']):
                     self.level, self.received = data['level'], time.monotonic()
-                    woke = True
+                    woke, self.by = True, 'slider'
                 elif isinstance(data, dict) and data == {'clear': True}:
                     self.level, self.received = None, None
-                elif isinstance(data, dict) and data == {'wake': True}:
-                    woke = True
+                elif isinstance(data, dict) and data.get('wake') is True and set(data) <= {'wake', 'by'}:
+                    woke, self.by = True, str(data.get('by') or '')[:24]
             except (ValueError, TypeError, UnicodeError):
                 pass
         return woke
@@ -131,6 +217,92 @@ def read_json(path):
         return {}
 
 
+# Factory brightness stays linear unless this particular display was calibrated locally.
+CALIBRATION_PATH = Path('/etc/thinksmart-display/calibration.json')
+
+
+class PanelCalibration:
+    """Monotone backlight mapping and relative sensor correction for one physical unit."""
+    def __init__(self, middle, sensor):
+        if type(middle) is not int or not MINIMUM + 50 <= middle <= MAXIMUM - 50:
+            raise ValueError('invalid backlight midpoint')
+        if not isinstance(sensor, list) or not 2 <= len(sensor) <= 8:
+            raise ValueError('invalid light sensor points')
+        points = []
+        for pair in sensor:
+            if not isinstance(pair, list) or len(pair) != 2 or not all(
+                    type(v) in (int, float) and 0 <= v <= 2000 for v in pair):
+                raise ValueError('invalid light sensor point')
+            x, y = pair
+            if not points:
+                if x != 0 or y != 0:
+                    raise ValueError('light correction must start at zero')
+            else:
+                x0, y0 = points[-1]
+                if x <= x0 or not 0.25 <= (y - y0) / (x - x0) <= 4:
+                    raise ValueError('invalid light sensor slope')
+            points.append((x, y))
+        self.middle = middle
+        self.sensor = tuple(points)
+
+    def backlight(self, percent):
+        level = min(100, max(0, percent))
+        if level <= 50:
+            return round(MINIMUM + (self.middle - MINIMUM) * level / 50)
+        return round(self.middle + (MAXIMUM - self.middle) * (level - 50) / 50)
+
+    def percent(self, raw):
+        raw = min(MAXIMUM, max(MINIMUM, raw))
+        if raw <= self.middle:
+            return round(50 * (raw - MINIMUM) / (self.middle - MINIMUM))
+        return round(50 + 50 * (raw - self.middle) / (MAXIMUM - self.middle))
+
+    def lux(self, raw_lux):
+        # Above the last measured point keep its gain. Never extrapolate a dark offset.
+        for (x0, y0), (x1, y1) in zip(self.sensor, self.sensor[1:]):
+            if raw_lux <= x1:
+                return max(0.0, y0 + (raw_lux - x0) * (y1 - y0) / (x1 - x0))
+        x, y = self.sensor[-1]
+        return min(2000.0, raw_lux * y / x)
+
+
+def load_panel_calibration(path=CALIBRATION_PATH, hardware=Path('/etc/thinksmart-hardware.json'),
+                           machine_id=Path('/etc/machine-id')):
+    """Ignore missing, untrusted, malformed or transplanted calibration data."""
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            return None
+        data = read_json(path)
+        if (type(data.get('version')) is not int or data['version'] != 1
+                or read_json(hardware).get('model') != 'sd-x501f'):
+            return None
+        import hashlib
+        identity = machine_id.read_text(encoding='ascii').strip()
+        if not re.fullmatch('[0-9a-f]{32}', identity):
+            return None
+        if hashlib.sha256(identity.encode('ascii')).hexdigest() != data.get('machine_sha256'):
+            return None
+        return PanelCalibration(data.get('midpoint'), data.get('sensor'))
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        return None
+
+
+PANEL_CALIBRATION = load_panel_calibration()
+
+
+def panel_backlight(percent):
+    if PANEL_CALIBRATION is not None:
+        return PANEL_CALIBRATION.backlight(percent)
+    return MINIMUM + round((MAXIMUM - MINIMUM) * max(0, min(100, percent)) / 100)
+
+
+def panel_percent(raw):
+    if PANEL_CALIBRATION is not None:
+        return PANEL_CALIBRATION.percent(raw)
+    return round(max(0, min(100, (raw - MINIMUM) * 100 / (MAXIMUM - MINIMUM))))
+
+
 def automatic_for(hint, mode):
     # A subsequent voice/original-settings change takes priority over automatic mode.
     level = hint.get('brightness', 100)
@@ -142,15 +314,96 @@ def automatic_for(hint, mode):
         return False
 
 
-def ambient(path=ALS_PATH):
-    data = read_json(path)
-    if type(data.get('lux')) is bool or type(data.get('at')) is bool:
+def _saved_brightness():
+    level = read_json(CLIENT_CONFIG_PATH).get('brightness')
+    if type(level) in (int, float) and 0 <= level <= 100:
+        return int(level)  # Match the client's normalization, including an explicit 0%.
+    return None
+
+
+def hint_brightness(hint, previous=None):
+    """Bridge the gap before the first client hint on a locally calibrated panel."""
+    level = hint.get('brightness')
+    if type(level) in (int, float) and 0 <= level <= 100:
+        return level
+    if PANEL_CALIBRATION is not None:
+        return previous if previous is not None else _saved_brightness()
+    return None
+
+
+def initialize_backlight():
+    """Apply the same mapping as the running blanker before the panel comes up."""
+    level = _saved_brightness()
+    mode = read_json(MODE_PATH)
+    if automatic_for({'brightness': level if level is not None else 100}, mode):
+        target = 1600  # Keep the existing conservative start until the ALS is ready.
+    elif level is not None:
+        target = panel_backlight(level)
+    else:
+        target = None
+    for path in BACKLIGHT_PATH.parent.parent.glob('*/brightness'):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if target is not None:
+            path.write_text(f'{target}\n')
+        else:
+            current = path.read_text().strip()
+            if current.isdigit() and int(current) <= 10:
+                path.write_text('2000\n')
+
+
+# A network time step at boot must not expire a good ALS sample. CLOCK_BOOTTIME
+# is shared by all processes and includes time spent suspended.
+try:
+    _ALS_BOOT_ID = (Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
+                    if hasattr(time, 'CLOCK_BOOTTIME') else None)
+except (OSError, UnicodeError):
+    _ALS_BOOT_ID = None
+
+
+def _als_boottime():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def stamp_als_sample(data):
+    if _ALS_BOOT_ID:
+        try:
+            data.update(boot_id=_ALS_BOOT_ID, boottime=_als_boottime())
+        except OSError:
+            pass  # Kernel without CLOCK_BOOTTIME support, keep the legacy record.
+
+
+def als_lux(data, now=None, *, wake=False):
+    """Validate a sensor record, retaining wall time only for legacy samples."""
+    if not isinstance(data, dict):
+        return None
+    lux, at = data.get('lux'), data.get('at')
+    if type(lux) not in (int, float) or type(at) not in (int, float):
         return None
     try:
-        lux, age = float(data['lux']), time.time() - float(data['at'])
-        return lux if math.isfinite(lux) and 0 <= lux <= 2000 and -2 <= age < 15 else None
-    except (KeyError, TypeError, ValueError, OverflowError):
-        return None
+        if not 0 <= lux <= 2000 or not math.isfinite(at):
+            return None
+        if 'boottime' in data or 'boot_id' in data:
+            stamp = data.get('boottime')
+            if (not _ALS_BOOT_ID or data.get('boot_id') != _ALS_BOOT_ID
+                    or type(stamp) not in (int, float) or not math.isfinite(stamp) or stamp < 0):
+                return None
+            age = _als_boottime() - stamp
+            if age < 0:
+                return None
+        else:
+            age = (time.time() if now is None else now) - at
+            if age < -2:
+                return None
+        if age < 15 or (wake and age == 15):
+            return float(lux)
+    except (OSError, OverflowError, TypeError, ValueError):
+        pass
+    return None
+
+
+def ambient(path=ALS_PATH):
+    return als_lux(read_json(path))
 
 
 _ORIG_READ_JSON_CODE = read_json.__code__
@@ -193,6 +446,10 @@ class DisplayControl:
             if self._snap_memo[1] is not None and now_m - self._snap_memo[0] < 0.35:
                 return dict(self._snap_memo[1]), dict(self._snap_memo[2])
         hint, mode = read_json(self.hint), read_json(self.mode)
+        if self._is_prod_paths and PANEL_CALIBRATION is not None and 'brightness' not in hint:
+            saved = _saved_brightness()
+            if saved is not None:
+                hint = dict(hint, brightness=saved)
         b = hint.get('brightness', 100)
         fallback = round(max(0, min(100, b))) if type(b) in (int, float) and math.isfinite(b) else 100
         is_auto = automatic_for(hint, mode)
@@ -200,7 +457,8 @@ class DisplayControl:
             raw = self._read_backlight_int()
             if raw > BLANK_LEVEL:
                 phase_d = read_json(self.hint.parent / 'thinksmart-screen-phase.json')
-                if phase_d.get('phase') == 'saver' and phase_d.get('fixed_min') is True and raw <= MINIMUM + SAVER_PAD:
+                if phase_d.get('phase') == 'saver' and (phase_d.get('custom_level') is True or
+                        (phase_d.get('fixed_min') is True and raw <= MINIMUM + SAVER_PAD)):
                     if is_auto:
                         ub_val = None
                         try:
@@ -209,11 +467,11 @@ class DisplayControl:
                                 ub_val = ub_raw
                         except (OSError, ValueError):
                             pass
-                        level = round(max(0, min(100, (ub_val - MINIMUM) * 100 / (MAXIMUM - MINIMUM)))) if ub_val is not None else fallback
+                        level = panel_percent(ub_val) if ub_val is not None else fallback
                     else:
                         level = fallback
                 else:
-                    level = round(max(0, min(100, (raw - MINIMUM) * 100 / (MAXIMUM - MINIMUM))))
+                    level = panel_percent(raw)
             else:
                 level = fallback
         except (OSError, ValueError):

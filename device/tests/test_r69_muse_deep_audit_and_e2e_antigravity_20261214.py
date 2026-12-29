@@ -262,8 +262,8 @@ class ClientHooksVoiceProactiveTests(unittest.TestCase):
 
                 sched_state = {
                     'kids': [
-                        {'id': 'kid1', 'name': '萌萌', 'periods': 7, 'am_periods': 4, 'has_sat': False, 'grid': {**{str(d): [''] * 9 for d in range(1, 7)}, '1': ['语文', '数学'] + [''] * 7}},
-                        {'id': 'kid2', 'name': '萌宝', 'periods': 6, 'am_periods': 4, 'has_sat': False, 'grid': {**{str(d): [''] * 9 for d in range(1, 7)}, '1': ['英语'] + [''] * 8}},
+                        {'id': 'kid1', 'name': '小明', 'periods': 7, 'am_periods': 4, 'has_sat': False, 'grid': {**{str(d): [''] * 9 for d in range(1, 7)}, '1': ['语文', '数学'] + [''] * 7}},
+                        {'id': 'kid2', 'name': '小红', 'periods': 6, 'am_periods': 4, 'has_sat': False, 'grid': {**{str(d): [''] * 9 for d in range(1, 7)}, '1': ['英语'] + [''] * 8}},
                     ]
                 }
                 checkins_state = {
@@ -409,13 +409,13 @@ class ClientHooksVoiceProactiveTests(unittest.TestCase):
                             self.assertIn(('preview_screensaver', ('classic', 'awake')), calls)
 
                             # 3. home.schedule Sunday list 200, auto-expand periods & has_sat, ambiguous kid 409
-                            s_sun = await hk.post('/home/schedule', json={'action': 'list', 'kid': '萌萌', 'day': '周日'})
+                            s_sun = await hk.post('/home/schedule', json={'action': 'list', 'kid': '小明', 'day': '周日'})
                             self.assertEqual(s_sun.status, 200)
                             s_sun_j = await s_sun.json()
                             self.assertEqual(s_sun_j['summary'], '周日无课')
                             self.assertEqual(s_sun_j['kids'][0]['grid'], {'7': []})
-                            self.assertEqual((await hk.post('/home/schedule', json={'action': 'list', 'kid': '萌'})).status, 409)
-                            s_sat = await hk.post('/home/schedule', json={'action': 'set_cell', 'kid': '萌萌', 'day': '周六', 'period': 8, 'subject': '奥数'})
+                            self.assertEqual((await hk.post('/home/schedule', json={'action': 'list', 'kid': '小'})).status, 409)
+                            s_sat = await hk.post('/home/schedule', json={'action': 'set_cell', 'kid': '小明', 'day': '周六', 'period': 8, 'subject': '奥数'})
                             self.assertEqual(s_sat.status, 200)
                             self.assertEqual(sched_state['kids'][0]['periods'], 8)
                             self.assertTrue(sched_state['kids'][0]['has_sat'])
@@ -687,7 +687,7 @@ class HomeAdminAndUiContractTests(unittest.TestCase):
                     return aiohttp_web.json_response({'ok': True, 'night_dnd': {'active': False}, 'active_scene': {'name': 'quiet', 'quiet_remaining_s': 60}, 'voice_call': {'active': True, 'state': 'listening'}})
 
                 async def c_relay(req):
-                    seen.append(('relay', await req.json(), req.headers.get('Origin')))
+                    seen.append(('relay', await req.json(), req.headers.get('Origin'), req.headers.get('X-TS-Room-Revision')))
                     return aiohttp_web.json_response({'ok': True, 'sent': True})
 
                 async def c_scene(req):
@@ -724,13 +724,15 @@ class HomeAdminAndUiContractTests(unittest.TestCase):
                             fake_adm._run_muse_ctl.assert_not_called()
 
                             with mock.patch.object(adm, 'json_body', new=mock.AsyncMock(return_value={'text': '自检测试'})):
-                                r_pro = await adm._admin_muse_proactive_test(fake_adm, types.SimpleNamespace())
+                                req = types.SimpleNamespace(headers={'X-TS-Room-Revision': 'shown-room'})
+                                r_pro = await adm._admin_muse_proactive_test(fake_adm, req)
                                 self.assertEqual(r_pro.status, 200)
                             with mock.patch.object(adm, 'json_body', new=mock.AsyncMock(return_value={'scene': 'normal'})):
                                 r_sc = await adm._admin_muse_scene(fake_adm, types.SimpleNamespace())
                                 self.assertEqual(r_sc.status, 200)
                             self.assertEqual(seen[0][0], 'relay')
                             self.assertEqual(seen[0][2], base)
+                            self.assertEqual(seen[0][3], 'shown-room')
                             self.assertEqual(seen[1][0], 'scene')
                             self.assertEqual(seen[1][2], base)
                 finally:
@@ -892,13 +894,20 @@ class ReconnectControlsTests(unittest.TestCase):
 
 class MuseStorageQuotaAndGuideTests(unittest.TestCase):
     def test_device_guide_within_sdk_limit_and_lightweight_contract(self):
-        self.assertTrue(GUIDE_MD.is_file(), f'missing {GUIDE_MD}')
-        raw = GUIDE_MD.read_bytes()
-        self.assertGreater(len(raw), 100)
-        self.assertLessEqual(len(raw), 4096, f'device_guide.md exceeds 4096 UTF-8 bytes ({len(raw)})')
-        txt = raw.decode('utf-8')
-        for marker in ('ThinkSmart View', '1 GiB', '/var/lib/thinksmart-muse', 'thinksmart.', 'system.run', 'Do NOT run', 'apt-get'):
-            self.assertIn(marker, txt)
+        guides = [GUIDE_MD]
+        if IS_REPO:
+            guides.append(DEV_DIR / 'hardware/sd-x501f/etc/musegadget/device_guide.md')
+        for path in guides:
+            with self.subTest(path=path):
+                raw = path.read_bytes()
+                self.assertLessEqual(len(raw), 4096, f'{path} exceeds the SDK guide size limit')
+                txt = raw.decode('utf-8')
+                quota = '500 MiB' if 'SD-X501F' in txt else '1 GiB'
+                if IS_REPO:
+                    self.assertEqual('SD-X501F' in txt, path != GUIDE_MD)
+                for marker in ('ThinkSmart View', quota, '/var/lib/thinksmart-muse', 'thinksmart.family',
+                               'last_report(query=original question)', 'system.run', 'Do NOT run', 'apt-get'):
+                    self.assertIn(marker, txt)
 
     def test_thinksmart_muse_run_wrapper_loads_guide_and_handles_errors(self):
         import ast
@@ -1280,6 +1289,7 @@ class MuseSdkAutoInstallTests(unittest.TestCase):
                     mock.patch.object(ctl, '_find_uv_bin', return_value='/usr/local/bin/uv'), \
                     mock.patch.object(ctl, '_configure_bluez_for_muse', return_value=True), \
                     mock.patch.object(ctl.shutil, 'which', return_value=None), \
+                    mock.patch.object(ctl.shutil, 'disk_usage', return_value=types.SimpleNamespace(free=1 << 30)), \
                     mock.patch.object(ctl, '_run_cmd', side_effect=fake_run_uv), \
                     mock.patch.object(ctl.os, 'geteuid', return_value=1000):
                 rc = ctl.cmd_install_worker(proxy_url='http://127.0.0.1:7890')

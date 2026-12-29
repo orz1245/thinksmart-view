@@ -138,6 +138,35 @@ if [ -n "$RESTORE_ARCHIVE" ] && [ ! -f "$RESTORE_ARCHIVE" ]; then
   exit 1
 fi
 
+# Keep the same calibrated files on a manual reinstall as on OTA, including the
+# base config pass that runs before applying the model-specific overrides.
+AV_KEEP=""
+if [ -f /etc/thinksmart-display/preserve-av.json ] || [ -f /etc/thinksmart-display/calibration.json ] || compgen -G '/etc/systemd/system/thinksmart-kiosk.service.d/zz-view-tone-*.conf' >/dev/null; then
+  AV_KEEP="$(python3 -IB - "$SCRIPT_DIR" <<'PYAV'
+from pathlib import Path
+import sys
+device = Path(sys.argv[1])
+sys.path.insert(0, str(device / 'system/bin'))
+import thinksmart_ota as ota
+kept = ota.local_av_paths()
+for item in ota.collect_device_manifest(device):
+    ota.check_av_compatibility(item['remote_path'], Path(item['local_path']))
+if kept:
+    print('\n'.join(sorted(kept)))
+PYAV
+)"
+fi
+install_av_config() {
+  local dst="${!#}"
+  case "$dst" in
+    /etc/thinksmart-hardware.json|/etc/thinksmart-display/*|/etc/systemd/system/thinksmart-kiosk.service.d/zz-view-tone-*.conf) return 0 ;;
+  esac
+  if [[ $'\n'"$AV_KEEP"$'\n' == *$'\n'"$dst"$'\n'* ]]; then
+    return 0
+  fi
+  install "$@"
+}
+
 install -d -m 0755 \
   /opt/thinksmart/client/1.0.0-self \
   /usr/local/lib/thinksmart-aec-bridge \
@@ -283,6 +312,7 @@ PREBUILT_DIR="$SCRIPT_DIR/prebuilt/arm64"
 if [ "$(uname -m)" = "aarch64" ] && [ -f "$PREBUILT_DIR/SHA256SUMS" ]; then
   if (cd "$PREBUILT_DIR" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
     install -D -m 0755 "$PREBUILT_DIR/s5kc505a_cam_helper" /usr/local/bin/s5kc505a_cam_helper
+    install -D -m 0755 "$PREBUILT_DIR/libview_profile_7504d4d4398c83e3.so" /usr/local/lib/libview_profile_7504d4d4398c83e3.so
     install -D -m 0755 "$PREBUILT_DIR/uxplay" /usr/local/bin/uxplay
     install -D -m 0755 "$PREBUILT_DIR/libuxplay_autorotate.so" /usr/local/lib/libuxplay_autorotate.so
     install -D -m 0755 "$PREBUILT_DIR/libweston_frametime.so" /usr/local/lib/libweston_frametime.so
@@ -432,7 +462,7 @@ for f in "$SCRIPT_DIR"/system/bin/*; do
   [ -f "$f" ] || continue
   bn="$(basename "$f")"
   case "$bn" in
-    thinksmart_http.py|thinksmart_plugins.py|thinksmart_themes.py|thinksmart_photos.py|thinksmart_ota.py|thinksmart_deps.py|thinksmart_tz.py|thinksmart_muse_policy.py|thinksmart_muse_ops.py|thinksmart_muse_storage.py|thinksmart_muse_family.py|thinksmart_muse_library.py|thinksmart_muse_inbox.py|thinksmart_pdf_vendor.zip|thinksmart_subsonic.py|thinksmart_fnmusic.py|thinksmart_smb_music.py|thinksmart_smb_vendor.zip|thinksmart_wakeword.py|thinksmart_wakeword_pinyin.txt|thinksmart_study_local.py|thinksmart_chat.py)
+    thinksmart_http.py|thinksmart_plugins.py|thinksmart_themes.py|thinksmart_photos.py|thinksmart_ota.py|thinksmart_deps.py|thinksmart_tz.py|thinksmart_muse_policy.py|thinksmart_muse_ops.py|thinksmart_muse_storage.py|thinksmart_muse_family.py|thinksmart_muse_library.py|thinksmart_muse_rooms.py|thinksmart_muse_inbox.py|thinksmart_pdf_vendor.zip|thinksmart_subsonic.py|thinksmart_fnmusic.py|thinksmart_smb_music.py|thinksmart_smb_vendor.zip|thinksmart_wakeword.py|thinksmart_wakeword_pinyin.txt|thinksmart_study_local.py|thinksmart_chat.py|thinksmart_kuma.py|thinksmart_market.py)
       install -m 0644 "$f" "/usr/local/bin/$bn"
       ;;
     *)
@@ -462,11 +492,11 @@ while IFS= read -r -d '' f; do
   rel="${f#"$SCRIPT_DIR/configs/etc/"}"
   [[ "$rel" == *.example* ]] && continue
   if [[ "$rel" == sudoers.d/* ]]; then
-    install -D -m 0440 "$f" "/etc/$rel"
+    install_av_config -D -m 0440 "$f" "/etc/$rel"
   elif [[ "$rel" == NetworkManager/dispatcher.d/* ]]; then
-    install -D -m 0755 "$f" "/etc/$rel"
+    install_av_config -D -m 0755 "$f" "/etc/$rel"
   else
-    install -D -m 0644 "$f" "/etc/$rel"
+    install_av_config -D -m 0644 "$f" "/etc/$rel"
   fi
 done < <(find "$SCRIPT_DIR/configs/etc" -type f -print0)
 udevadm control --reload-rules 2>/dev/null || true
@@ -475,7 +505,7 @@ udevadm trigger --subsystem-match=iio 2>/dev/null || true
 while IFS= read -r -d '' f; do
   rel="${f#"$SCRIPT_DIR/configs/systemd-system/"}"
   [[ "$rel" == *.example* ]] && continue
-  install -D -m 0644 "$f" "/etc/systemd/system/$rel"
+  install_av_config -D -m 0644 "$f" "/etc/systemd/system/$rel"
 done < <(find "$SCRIPT_DIR/configs/systemd-system" -type f -print0)
 rm -f /etc/systemd/system/thinksmart-client.service.d/aec-bridge.conf
 rm -rf /usr/local/lib/thinksmart-aec-bridge/__pycache__
@@ -485,6 +515,7 @@ install -d -o ubuntu -g ubuntu -m 0755 \
   /home/ubuntu/.config \
   /home/ubuntu/.local \
   /home/ubuntu/.local/share \
+  /home/ubuntu/.local/state \
   /home/ubuntu/.config/systemd/user/default.target.wants \
   /home/ubuntu/.config/systemd/user/pipewire-pulse.service.wants \
   /home/ubuntu/.config/systemd/user/wireplumber.service.wants \
@@ -493,7 +524,7 @@ install -d -o ubuntu -g ubuntu -m 0755 \
   /home/ubuntu/.config/pipewire/pipewire.conf.d \
   /home/ubuntu/.config/pipewire/client.conf.d \
   /home/ubuntu/.config/pipewire/pipewire-pulse.conf.d
-chown ubuntu:ubuntu /home/ubuntu/.config /home/ubuntu/.local /home/ubuntu/.local/share
+chown ubuntu:ubuntu /home/ubuntu/.config /home/ubuntu/.local /home/ubuntu/.local/share /home/ubuntu/.local/state
 
 HAD_CLIENT_CFG=0
 [ -f /home/ubuntu/.config/thinksmart-client/config.json ] && HAD_CLIENT_CFG=1
@@ -523,19 +554,21 @@ if [ -f /home/ubuntu/.config/systemd/user/tas5782m-preinit.service ]; then
 fi
 for u in idle-blanker.service vcnl4200-proximity-daemon.service; do
   if [ -f "/etc/systemd/user/$u" ]; then
+    # The stock image brings an old copy in the user's own folder, and that one would win over ours
+    rm -f "/home/ubuntu/.config/systemd/user/$u"
     ln -sfn "/etc/systemd/user/$u" "/home/ubuntu/.config/systemd/user/default.target.wants/$u"
   fi
 done
 
 for f in "$SCRIPT_DIR"/configs/user-wireplumber/*; do
-  [ -f "$f" ] && install -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/main.lua.d/$(basename "$f")"
+  [ -f "$f" ] && install_av_config -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/main.lua.d/$(basename "$f")"
 done
 for f in "$SCRIPT_DIR"/configs/user-wireplumber-bt/*; do
-  [ -f "$f" ] && install -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/bluetooth.lua.d/$(basename "$f")"
+  [ -f "$f" ] && install_av_config -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/bluetooth.lua.d/$(basename "$f")"
 done
 while IFS= read -r -d '' f; do
   rel="${f#"$SCRIPT_DIR/configs/user-pipewire/"}"
-  install -D -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/pipewire/$rel"
+  install_av_config -D -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/pipewire/$rel"
 done < <(find "$SCRIPT_DIR/configs/user-pipewire" -type f -print0)
 
 # 4b. 按机型叠加 hardware/<model>/ 专属覆盖层（兼容 8 寸 CD-18781Y 与 10.1 寸 SD-X501F）
@@ -550,6 +583,8 @@ if [ -z "$HW_MODEL" ]; then
     HW_MODEL="cd-18781y"
   fi
 fi
+# 10 寸屏的存储芯片只有 4 GB，测试文件不留在设备上
+[ "$HW_MODEL" = "sd-x501f" ] && rm -f /opt/thinksmart-addons/test_*.py
 HW_DIR="$SCRIPT_DIR/hardware/$HW_MODEL"
 if [ -d "$HW_DIR" ]; then
   echo "[INFO] 应用机型硬件覆盖层: $HW_MODEL ($HW_DIR)"
@@ -560,14 +595,14 @@ if [ -d "$HW_DIR" ]; then
       mode=0644
       [[ "$rel" == sudoers.d/* ]] && mode=0440
       [[ "$rel" == NetworkManager/dispatcher.d/* ]] && mode=0755
-      install -D -m "$mode" "$f" "/etc/$rel"
+      install_av_config -D -m "$mode" "$f" "/etc/$rel"
     done < <(find "$HW_DIR/etc" -type f -print0)
   fi
   if [ -d "$HW_DIR/systemd-system" ]; then
     while IFS= read -r -d '' f; do
       rel="${f#"$HW_DIR/systemd-system/"}"
       [[ "$rel" == *.example* ]] && continue
-      install -D -m 0644 "$f" "/etc/systemd/system/$rel"
+      install_av_config -D -m 0644 "$f" "/etc/systemd/system/$rel"
     done < <(find "$HW_DIR/systemd-system" -type f -print0)
   fi
   if [ -d "$HW_DIR/systemd-user" ]; then
@@ -579,18 +614,18 @@ if [ -d "$HW_DIR" ]; then
   fi
   if [ -d "$HW_DIR/user-wireplumber" ]; then
     for f in "$HW_DIR"/user-wireplumber/*; do
-      [ -f "$f" ] && install -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/main.lua.d/$(basename "$f")"
+      [ -f "$f" ] && install_av_config -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/main.lua.d/$(basename "$f")"
     done
   fi
   if [ -d "$HW_DIR/user-wireplumber-bt" ]; then
     for f in "$HW_DIR"/user-wireplumber-bt/*; do
-      [ -f "$f" ] && install -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/bluetooth.lua.d/$(basename "$f")"
+      [ -f "$f" ] && install_av_config -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/wireplumber/bluetooth.lua.d/$(basename "$f")"
     done
   fi
   if [ -d "$HW_DIR/user-pipewire" ]; then
     while IFS= read -r -d '' f; do
       rel="${f#"$HW_DIR/user-pipewire/"}"
-      install -D -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/pipewire/$rel"
+      install_av_config -D -o ubuntu -g ubuntu -m 0644 "$f" "/home/ubuntu/.config/pipewire/$rel"
     done < <(find "$HW_DIR/user-pipewire" -type f -print0)
   fi
   if [ -d "$HW_DIR/system/bin" ]; then
@@ -598,7 +633,7 @@ if [ -d "$HW_DIR" ]; then
       [ -f "$f" ] || continue
       bn="$(basename "$f")"
       case "$bn" in
-        thinksmart_http.py|thinksmart_plugins.py|thinksmart_themes.py|thinksmart_photos.py|thinksmart_ota.py|thinksmart_deps.py|thinksmart_tz.py|thinksmart_muse_policy.py|thinksmart_muse_ops.py|thinksmart_muse_storage.py|thinksmart_muse_family.py|thinksmart_muse_library.py|thinksmart_muse_inbox.py|thinksmart_pdf_vendor.zip|thinksmart_subsonic.py|thinksmart_fnmusic.py|thinksmart_smb_music.py|thinksmart_smb_vendor.zip|thinksmart_wakeword.py|thinksmart_wakeword_pinyin.txt|thinksmart_study_local.py|thinksmart_chat.py)
+        thinksmart_http.py|thinksmart_plugins.py|thinksmart_themes.py|thinksmart_photos.py|thinksmart_ota.py|thinksmart_deps.py|thinksmart_tz.py|thinksmart_muse_policy.py|thinksmart_muse_ops.py|thinksmart_muse_storage.py|thinksmart_muse_family.py|thinksmart_muse_library.py|thinksmart_muse_rooms.py|thinksmart_muse_inbox.py|thinksmart_pdf_vendor.zip|thinksmart_subsonic.py|thinksmart_fnmusic.py|thinksmart_smb_music.py|thinksmart_smb_vendor.zip|thinksmart_wakeword.py|thinksmart_wakeword_pinyin.txt|thinksmart_study_local.py|thinksmart_chat.py|thinksmart_kuma.py|thinksmart_market.py)
           install -m 0644 "$f" "/usr/local/bin/$bn"
           ;;
         *)
@@ -616,7 +651,7 @@ if [ -d "$HW_DIR" ]; then
     FW_DST="/usr/lib/firmware"
     [ ! -d "$FW_DST" ] && [ -d /lib/firmware ] && [ ! -L /lib ] && FW_DST="/lib/firmware"
     for f in "$HW_DIR"/firmware/*; do
-      [ -f "$f" ] && install -D -m 0644 "$f" "$FW_DST/$(basename "$f")"
+      [ -f "$f" ] && install_av_config -D -m 0644 "$f" "$FW_DST/$(basename "$f")"
     done
   fi
 fi
@@ -749,15 +784,15 @@ fi
 
 # 若为热更新且无活跃对讲通话，自动平滑热重启安全业务守护（严禁重启 mic / pipewire / wireplumber / intercom-tunnel）
 if [ ! -e /run/user/1000/intercom-call-active ]; then
+  if ! systemctl is-active --quiet thinksmart-muse-pair.service && ! systemctl is-active --quiet thinksmart-muse-voice.service; then
+    systemctl try-restart musegadget.service 2>/dev/null || true
+  fi
   systemctl try-restart \
     thinksmart-home.service thinksmart-qqmusic.service thinksmart-monitor.service \
     thinksmart-study.service thinksmart-tutor.service thinksmart-admin.service \
     thinksmart-intercom.service screen-wake.service thinksmart-gpu-watchdog.service \
     thinksmart-usb-watchdog.service 2>/dev/null || true
-  if ! systemctl is-active --quiet thinksmart-muse-pair.service; then
-    systemctl try-restart musegadget.service 2>/dev/null || true
-  fi
-  if systemctl is-active --quiet thinksmart-client.service; then
+  if systemctl is-active --quiet thinksmart-client.service && ! systemctl is-active --quiet thinksmart-muse-voice.service; then
     systemctl try-restart thinksmart-client.service 2>/dev/null || true
     if [ ! -e /run/user/1000/uxplay-mirroring-active ]; then
       systemctl try-restart thinksmart-kiosk.service 2>/dev/null || true

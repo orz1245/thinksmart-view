@@ -24,6 +24,34 @@ class WakeWordAnalysis(TypedDict, total=False):
     has_polyphone: bool
     warnings: list[str]
 
+
+class WakeLevel(TypedDict):
+    id: str
+    name: str
+    note: str
+    above: float
+    set: dict[str, float]
+
+
+# 灵敏度 as the screen and the admin page offer it (the user, 2026-12-23: 前面那个防误醒，中间那个就是默认，后面那个高灵敏).
+# Each choice is a whole set, measured together at the screens' real microphone levels (STATUS r111). The choice also tells
+# the client how sure the second look has to be (wake_asr.py), and 高灵敏 lets the wake word model listen twice (kws.py).
+# above: down to this threshold it is still the same choice, so fine tuning with the slider keeps its rules.
+WAKE_LEVELS: tuple[WakeLevel, ...] = (
+    {'id': 'strict', 'name': '防误醒', 'note': '电视常开时用', 'above': 0.30,
+     'set': {'kws_threshold': 0.35, 'kws_gain_db': 10, 'kws_score': 2.0, 'kws_paths': 8}},
+    {'id': 'default', 'name': '默认', 'note': '平时用这个', 'above': 0.19,
+     'set': {'kws_threshold': 0.25, 'kws_gain_db': 10, 'kws_score': 2.0, 'kws_paths': 8}},
+    {'id': 'high', 'name': '高灵敏', 'note': '离得远、说得轻', 'above': 0.0,
+     'set': {'kws_threshold': 0.16, 'kws_gain_db': 10, 'kws_score': 2.0, 'kws_paths': 8}},
+)
+
+
+def wake_level(threshold: float) -> WakeLevel:
+    """The choice a kws_threshold belongs to."""
+    return next((lv for lv in WAKE_LEVELS if threshold > lv['above']), WAKE_LEVELS[-1])
+
+
 MIN_WAKE_CHARS = 4
 MAX_WAKE_CHARS = 5
 MAX_ACTIVE_WAKE_WORDS = 2
@@ -170,6 +198,43 @@ def format_raw_pinyin(raw: str) -> str:
 
 
 _NON_PINYIN_KWS_TOKENS: frozenset[str] = frozenset({'○', *(chr(c) for c in range(ord('A'), ord('Z') + 1))})
+
+
+def validate_wake_selection(cfg: dict, patch: dict, muse_default: str) -> None:
+    """Don't let the local check silently veto both names with the same sounds.
+
+    Only check newly introduced conflicts. Older settings must remain editable,
+    including deselecting words, disabling confirmation and changing sensitivity.
+    """
+    keys = ('wake_custom_verify', 'wake_words', 'muse_wake_enabled', 'muse_wake_word')
+    if not any(k in patch and patch[k] != cfg.get(k) for k in keys):
+        return
+
+    def conflicts(settings):
+        if settings.get('wake_custom_verify') is not True:
+            return set()
+        active = settings.get('wake_words') or [PRESETS[0][0]]
+        words = list(active) if isinstance(active, (list, tuple)) else []
+        if settings.get('muse_wake_enabled'):
+            words.append(settings.get('muse_wake_word') or muse_default)
+        # Use the selected pronunciation, including polyphones. Compare whole
+        # syllables, not concatenated pinyin ("xi an" and "xian" differ).
+        groups = {}
+        for raw in words:
+            if not isinstance(raw, str) or '@' not in raw:
+                continue
+            label = label_of(raw)
+            sounds = tuple(strip_tone(s) for s in format_raw_pinyin(raw).split())
+            if label and len(sounds) == len(label):
+                groups.setdefault(sounds, set()).add(label)
+        return {(a, b) for names in groups.values() for a in names for b in names if a < b}
+
+    new = conflicts({**cfg, **patch})
+    if new:
+        added = new - conflicts(cfg)
+        if added:
+            a, b = min(added)
+            raise ValueError(f'「{a}」和「{b}」去掉声调后读音相同，二次确认无法区分，请只启用一个')
 
 
 def is_valid_raw_keyword(raw: object) -> tuple[bool, str]:

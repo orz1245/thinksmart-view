@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -25,6 +26,10 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_TEXT = 60000
 INDEX_LIMIT = 2_000_000
 CTL = '/run/thinksmart-muse-ctl.sock'
+
+
+class FolderMissing(FamilyError):
+    """The workspace answers, but the chosen folder is not in it."""
 
 
 def resolve(mode, nas_revision):
@@ -89,7 +94,9 @@ def reconcile(store, *, previous_default_revision=None):
 
 def extract(raw, ext):
     if ext == '.pdf':
-        sys.path.insert(0, str(Path(__file__).with_name('thinksmart_pdf_vendor.zip')))
+        pdf_zip = str(Path(__file__).with_name('thinksmart_pdf_vendor.zip'))
+        if pdf_zip not in sys.path:
+            sys.path.insert(0, pdf_zip)
         from pypdf import PdfReader
 
         reader = PdfReader(io.BytesIO(raw), strict=False)
@@ -98,7 +105,38 @@ def extract(raw, ext):
         pages = (page.extract_text() for page in reader.pages[:40])
         partial = len(reader.pages) > 40
     else:
-        pages = raw.decode('utf-8-sig').splitlines()
+        raw_lines = raw.decode('utf-8-sig').splitlines()
+        non_empty = [(n, ' '.join((line or '').replace('\x00', ' ').split())) for n, line in enumerate(raw_lines, 1)]
+        non_empty = [(n, t) for n, t in non_empty if t]
+        if len(non_empty) > 600:
+            # Pack dense text files (>600 lines) into ~360-char windows instead of truncating at line 600.
+            out, size, partial = [], 0, False
+            buf, buf_line = '', 0
+            for n, text in non_empty:
+                if size >= MAX_TEXT:
+                    partial = True
+                    break
+                if size + len(text) > MAX_TEXT:
+                    partial = True
+                    text = text[: MAX_TEXT - size]
+                size += len(text)
+                if not buf:
+                    buf, buf_line = text, n
+                elif len(buf) + 1 + len(text) <= 360:
+                    buf = buf + ' ' + text
+                else:
+                    for start in range(0, len(buf), 360):
+                        out.append([buf_line, buf[start : start + 390]])
+                        if len(out) >= 600:
+                            return out, '部分索引'
+                    buf, buf_line = text, n
+            if buf and len(out) < 600:
+                for start in range(0, len(buf), 360):
+                    out.append([buf_line, buf[start : start + 390]])
+                    if len(out) >= 600:
+                        return out, '部分索引'
+            return out, ('部分索引' if partial else '') if out else '无文字层或空文档'
+        pages = raw_lines
         partial = False
     out, size = [], 0
     for n, page in enumerate(pages, 1):
@@ -119,20 +157,41 @@ def extract(raw, ext):
     return out, ('部分索引' if partial else '') if out else '无文字层或空文档'
 
 
-def scan_files(fs, folder, known):
+def make_folder(fs, folder):
+    """Create the chosen folder (and the ones above it) inside the workspace. Existing ones stay as they are."""
+    parts = folder.split('/')
+    for n in range(1, len(parts) + 1):
+        target = fs.path('/'.join(parts[:n]), new=True)
+        try:
+            fs.checked(target)
+        except OSError as exc:
+            if exc.errno != errno.ENOENT:
+                raise
+            fs._call('mkdir', target)
+
+
+def scan_files(fs, folder, known, make=False):
     ws._parts(folder)
     if any(p.startswith('.') for p in folder.split('/')):
         raise FamilyError('请选择非隐藏目录')
     if not stat.S_ISDIR(fs.checked(fs.root).st_mode):
         raise FamilyError('工作区根目录无效')
-    if not stat.S_ISDIR(fs.checked(fs.path(folder)).st_mode):
-        raise FamilyError('请选择已有子目录')
+    if make:
+        make_folder(fs, folder)
+    try:
+        top = fs.checked(fs.path(folder))
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            raise FolderMissing() from None
+        raise
+    if not stat.S_ISDIR(top.st_mode):
+        raise FamilyError('这个名字是一个文件，请填文件夹')
     stack, updates, keep, skipped = [(folder, 0)], [], [], []
     count = size = 0
     partial = False
     while stack:
         parent, depth = stack.pop()
-        for name in fs._children(fs.path(parent)):
+        for name in sorted(fs._children(fs.path(parent))):
             if name.startswith('.'):
                 continue
             count += 1
@@ -202,6 +261,11 @@ def _worker(mode, req):
     resource.setrlimit(resource.RLIMIT_CPU, (15, 16))
     os.nice(5)
     if mode == 'local':
+        if not ws.LOCAL_ROOT.exists():
+            if req.get('make') is True:
+                ws.LOCAL_ROOT.mkdir(mode=0o700, exist_ok=True)
+            else:
+                raise FolderMissing()
         fs = ws.Files(ws.LOCAL_ROOT)
     elif mode == 'nas':
         cfg = ws._load()
@@ -210,7 +274,7 @@ def _worker(mode, req):
         fs = ws._connect(cfg['target'])
     else:
         raise FamilyError('资料来源无效')
-    return scan_files(fs, req['folder'], req.get('known', []))
+    return scan_files(fs, req['folder'], req.get('known', []), req.get('make') is True)
 
 
 def local_read(req):
@@ -224,6 +288,8 @@ def local_read(req):
 
 def read_files(cfg, known):
     req = dict(folder=cfg['folder'], known=known, revision=cfg['revision'])
+    if cfg.get('make'):
+        req['make'] = True
     if cfg['source'] == 'local':
         result = local_read(req)
     else:
@@ -240,7 +306,12 @@ def read_files(cfg, known):
             )
             result = json.loads(proc.stdout)
     if not result.get('ok'):
-        raise FamilyError('目录不可读，请检查授权、资料子目录或网络')
+        if result.get('missing'):
+            raise FolderMissing(
+                f"{'NAS ' if cfg['source'] == 'nas' else '本机'}里还没有「{cfg['folder']}」文件夹，"
+                '到网页后台「Muse 云电脑 → 家庭与文件」里可以新建'
+            )
+        raise FamilyError(clean(result.get('error') or '目录不可读，请检查授权、资料子目录或网络', 200))
     return result
 
 
@@ -257,15 +328,23 @@ def refresh(store, *, reader=read_files):
         cfg = store.config(c)
         gen = store.get(c, 'generation', '')
         tags = [x[0] for x in c.execute('SELECT tag FROM docs')]
+        if store.get(c, 'make_folder', False):
+            cfg['make'] = True      # asked for in the admin, once
+            store.put(c, 'make_folder', False)
         store.put(c, 'refresh', False)
     check_binding(store, cfg)
     try:
         data = reader(cfg, tags)
-    except (OSError, ValueError, subprocess.SubprocessError, ws.StorageError):
+    except (OSError, ValueError, subprocess.SubprocessError, ws.StorageError) as exc:
+        # Our own errors say what is wrong (folder missing, NAS not found, access denied). Others stay general.
+        why = str(exc) if isinstance(exc, (FamilyError, ws.StorageError)) else '资料源不可用，请检查目录或网络'
         with store.db() as c:
             if gen == store.get(c, 'generation', ''):
-                store.put(c, 'scan', dict(error='资料源不可用，请检查目录或网络', at=int(time.time())))
-        raise FamilyError('资料源不可用，请检查目录或网络，未返回过期内容') from None
+                scan = dict(error=why, at=int(time.time()))
+                if isinstance(exc, FolderMissing):
+                    scan['missing'] = True
+                store.put(c, 'scan', scan)
+        raise (exc if isinstance(exc, FamilyError) else FamilyError(why)) from None
     check_binding(store, cfg)
     with store.db() as c:
         if gen != store.get(c, 'generation', '') or source_key(cfg) != source_key(store.config(c)):
@@ -276,10 +355,11 @@ def refresh(store, *, reader=read_files):
         changed = 0
         for doc in data['updates']:
             value = dump(doc)
-            size += len(value.encode())
-            if size > INDEX_LIMIT:
+            doc_bytes = len(value.encode())
+            if size + doc_bytes > INDEX_LIMIT:
                 data['partial'] = True
-                break
+                continue
+            size += doc_bytes
             c.execute('INSERT OR REPLACE INTO docs VALUES(?,?,?)', (doc['path'], doc['tag'], value))
             changed += 1
         info = dict(
@@ -322,7 +402,7 @@ def search(store, query, *, cloud=False, tag='', page=0):
         live = store.config(c)
         scan = store.get(c, 'scan', {})
         if source_key(live) != source_key(cfg) or not scan or scan.get('error'):
-            raise FamilyError('请等待资料源完成同步')
+            raise FamilyError(scan.get('error') or '请等待资料源完成同步')
         if cloud and not live['cloud']:
             raise FamilyError('知识库仅限本机检索，未允许向 Muse 发送摘录')
         rows = list(c.execute('SELECT data FROM docs'))
@@ -333,6 +413,8 @@ def search(store, query, *, cloud=False, tag='', page=0):
             continue
         name = Path(doc['path']).name
         title = name.casefold()
+        title_all = bool(terms) and all(t in title for t in terms)
+        doc_hits = []
         for number, content in doc['snippets']:
             if tag and page and number != page:
                 continue
@@ -341,9 +423,9 @@ def search(store, query, *, cloud=False, tag='', page=0):
             score = 5 * matches + sum(t in title for t in terms)
             if query and query.casefold() in body:
                 score += 20
-            if not tag and (not score or (not matches and query.casefold() not in title)):
+            if not tag and (not score or (not matches and query.casefold() not in title and not title_all)):
                 continue
-            hits.append(
+            doc_hits.append(
                 dict(
                     score=score,
                     file=doc['path'],
@@ -355,16 +437,16 @@ def search(store, query, *, cloud=False, tag='', page=0):
                     partial=doc.get('partial', False),
                 )
             )
+        if not tag and len(doc_hits) > 3:
+            doc_hits.sort(key=lambda x: (-x['score'], x['page']))
+            doc_hits = doc_hits[:3]
+        hits.extend(doc_hits)
     if not tag:
         hits.sort(key=lambda x: (-x['score'], -x['modified']))
     return hits[: (5 if cloud else 12)]
 
 
-def news(url):
-    """Optional single public HTTPS feed. No redirects, proxies, credentials or cookies."""
-    import http.client
-    import ipaddress
-    import xml.etree.ElementTree as tree
+def validate_news_url(url):
     from urllib.parse import urlsplit
 
     uri = urlsplit(url)
@@ -380,6 +462,16 @@ def news(url):
         or '.' not in uri.hostname
     ):
         raise FamilyError('请输入公开 HTTPS 订阅地址')
+    return uri
+
+
+def news(url):
+    """Optional single public HTTPS feed. No redirects, proxies, credentials or cookies."""
+    import http.client
+    import ipaddress
+    import xml.etree.ElementTree as tree
+
+    uri = validate_news_url(url)
     addresses = socket.getaddrinfo(uri.hostname, 443, type=socket.SOCK_STREAM)
     for _, _, _, _, addr in addresses:
         ip = ipaddress.ip_address(addr[0])
@@ -429,6 +521,9 @@ def news(url):
 if __name__ == '__main__':
     try:
         reply = _worker(sys.argv[1], json.load(sys.stdin))
-    except Exception:
-        reply = dict(ok=False)
+    except FolderMissing:
+        reply = dict(ok=False, missing=True)
+    except Exception as exc:
+        # Fixed sentences only: never a path, an account or an address.
+        reply = dict(ok=False, error=str(exc) if isinstance(exc, FamilyError) else ws._error(exc))
     print(dump(reply))

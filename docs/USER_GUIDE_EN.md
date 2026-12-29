@@ -5,8 +5,8 @@
 Most features work right after the installation. This page covers the accounts you still need, where each setting is, and how to choose an LLM. The interface is in Chinese, so menu names are given in Chinese with a translation.
 
 - **Getting started**: [What you need](#what-you-need) · [First visit to the web admin](#first-visit-to-the-web-admin) · [Choosing an LLM](#choosing-an-llm) · [Settings on the screen](#settings-on-the-screen)
-- **Everyday features**: [Switch the desktop theme](#switch-the-desktop-theme) · [Your own wake word](#your-own-wake-word) · [Wireless mic and Xiaomi remote](#wireless-mic-and-xiaomi-remote) · [Connecting your music library](#connecting-your-music-library) · [Using an Immich album as a screensaver](#using-an-immich-album-as-a-screensaver) · [AI tutor and document camera](#ai-tutor-and-document-camera)
-- **Muse integration**: [Family assistant](#muse-family-assistant) · [Smart file inbox](#smart-file-inbox) · [Send cards from the Muse app](#send-cards-from-the-muse-app) · [Desktop screensaver](#muse-desktop-screensaver) · [Storage](#muse-storage) · [Upgrades and reconnection](#muse-upgrades-and-reconnection)
+- **Everyday features**: [Switch the desktop theme](#switch-the-desktop-theme) · [Financial markets](#financial-markets) · [Your own wake word](#your-own-wake-word) · [Wireless mic and Xiaomi remote](#wireless-mic-and-xiaomi-remote) · [Connecting your music library](#connecting-your-music-library) · [What to say for music and stories](#what-to-say-for-music-and-stories) · [Alarms, reminders and small tools](#alarms-reminders-and-small-tools) · [Using an Immich album as a screensaver](#using-an-immich-album-as-a-screensaver) · [AI tutor and document camera](#ai-tutor-and-document-camera)
+- **Muse integration**: [Device chat](#muse-device-chat) · [Family assistant](#muse-family-assistant) · [Smart file inbox](#smart-file-inbox) · [Send cards from the Muse app](#send-cards-from-the-muse-app) · [Desktop screensaver](#muse-desktop-screensaver) · [Storage](#muse-storage) · [Upgrades and reconnection](#muse-upgrades-and-reconnection)
 - **Maintenance**: [Updates, backups and a new device](#updates-backups-and-a-new-device) · [Optional: Mac companion](#optional-mac-companion)
 
 ## What you need
@@ -17,7 +17,7 @@ Most features work right after the installation. This page covers the accounts y
 
 **Recommended**
 
-- **A QWeather API Host and API Key** ([dev.qweather.com](https://dev.qweather.com/)) for live weather, hourly forecasts and air quality on the home screen. The free personal plan is enough for one device
+- **Optional QWeather API Host with JWT or API Key** ([developer console](https://dev.qweather.com/)). Use your own project with Weather v1 current, hourly and daily forecasts enabled.
 - **A model that understands images** for the photo tutor. Qwen's `qwen-vl-plus` is very cheap and Zhipu's `glm-4v-flash` is free. If you leave this empty, the tutor uses the conversation LLM
 
 **If you want these features**
@@ -26,7 +26,7 @@ Most features work right after the installation. This page covers the accounts y
 - **Wireless mic**: a Xiaomi Bluetooth Remote 2 Pro; the standard Remote 2 and the Chromecast Voice Remote have experimental support
 - **Your own music library**: address and account for OpenSubsonic / Navidrome, fnOS Music or an SMB shared folder
 - **QQ Music**: scan the QR code on the music page with QQ or WeChat; a VIP account plays lossless music
-- **Server dashboard**: the address of your Nezha v1 dashboard
+- **Server dashboard**: a Nezha dashboard (V1 or later), an Uptime Kuma status page or metrics endpoint, or both services
 - **Web search**: a DeepSeek or Claude API key is enough for live information; add a Metaso (秘塔) key for better Chinese results and an Amap (高德) Web Service key for routes and places nearby
 - **Study companion**: a model that understands images, or an Apple silicon Mac
 - **Document camera or USB drive**: a USB hub with its own power supply
@@ -45,14 +45,16 @@ Open `http://<device-ip>:18091/admin/` on a phone or computer. The device IP is 
 
 1. Sign in with **`admin`** / **`admin`** and change the password at the top right
 2. Under **设置 → 大模型** (Settings → LLM), choose a provider, enter your API key and run the test
-3. Under **设置 → 天气** (Settings → Weather), choose your city. Weather works without a QWeather key; adding one brings official alerts
+3. Under **设置 → 天气** (Settings → Weather), select your city. Add QWeather credentials for official alerts where available.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="images/web-admin-dark.webp">
-    <img src="images/web-admin-light.webp" alt="Settings in the web admin: on a computer, a list of settings with the LLM page beside it; on a phone, the full list first" width="100%">
+    <img src="images/web-admin-light.webp" alt="Settings in the web admin: on a computer, a search for 「叫不醒」 (it doesn't wake up) leads straight to the three wake sensitivity levels; on a phone, a search for 「音乐」 (music) lists every related option" width="100%">
   </picture>
 </p>
+
+Can't find an option? Type everyday words into the search box at the top of 设置 (Settings), such as 「叫不醒」 (it doesn't wake up) or 「太亮」 (too bright), and tap a result to go straight there. The search understands Chinese.
 
 By default the web admin opens only from your home network, and access from outside is refused. You can turn on remote access in the web admin if you really need it.
 
@@ -86,9 +88,16 @@ Tap **设置** (Settings) at the bottom right of the home screen, or say "打开
 
 - **显示** (Display): brightness, light or dark mode, orientation, screensaver and automatic screen-off
 - **声音** (Sound): volume, Bluetooth speaker and AirPlay
-- **网络** (Network): join Wi-Fi, change DNS or set a proxy. Test before saving; a wrong setting is undone automatically
+- **网络** (Network): join Wi-Fi, change DNS or set a proxy. Test before saving; a wrong setting is undone automatically. The address and QR code of the web admin are at the bottom
 - **小智, 对话** (Voice assistant, Conversation): LLM, wake words, sensitivity, voices and follow-up questions
 - **天气** (Weather): search cities in Pinyin or Chinese, with up to 8 favorites
+  - No key is required. The device first tries [Open-Meteo](https://open-meteo.com/), then [MET Norway](https://api.met.no/weatherapi/locationforecast/2.0/documentation), then [7Timer! CIVIL](https://www.7timer.info/doc.php?lang=en). If configured, QWeather has priority. The device switches automatically when core weather requests fail or the local allowance runs out and resumes using QWeather when it recovers.
+  - The weather page names the source. MET Norway provides hourly model forecasts. 7Timer! provides three-hour periods. Neither supplies official QWeather alerts or minute-by-minute precipitation. Air quality is estimated from [CAMS ENSEMBLE data via Open-Meteo](https://open-meteo.com/en/docs/air-quality-api) when available. The device shows lifestyle suggestions only when the required measurements are available. The voice assistant skips a dry forecast if precipitation data are missing. During an outage, check the timestamp on the last result cached for that city. The screen hides expired forecasts, sun times and daily indices according to the city's local date.
+  - The main city checks observations and alerts every 15 minutes. Where available, the two-hour precipitation chart refreshes every 10 minutes. Other cities refresh their tab temperatures hourly. Opening a city loads its details and reuses fresh observations for up to 15 minutes. When a favorite becomes the main city, its forecast keeps the original update time and the precipitation chart switches to the new location.
+  - The display processes QWeather alerts and cancellations even if the current observation fails. If the alert service is down, alerts disappear at expiry or after six hours, whichever comes first.
+  - If the last update was more than 30 minutes ago, the home screen shows 待更新 (update pending) and the voice assistant reports the age of the data. World Clock and Tides label model forecasts. Tides updates the tide table and coastal weather independently so either can stay visible when the other is unavailable.
+  - The home service limits basic QWeather requests to 700 per device per day, including searches, retries and manual refreshes. Successful city searches are cached in memory for five minutes. Over 31 days, two displays sharing an account can make up to 43,400 requests in total, and three can make up to 65,100. Check the account total in the QWeather console. Credential tests, tides and other applications count separately.
+  - The device sends the selected coordinates to weather services and may send city names to search providers. It saves coordinates and time zones locally for selected cities, including older configurations that only store names. For cities confirmed by QWeather, it also stores the city ID, name, region and confirmation time. After a restart, it can skip a lookup if the selection still matches a record confirmed within the last seven days. Public providers can use saved coordinates during a lookup outage. Removing a city clears its record. QWeather credentials are never sent to public providers. Review the [Open-Meteo non-commercial terms](https://open-meteo.com/en/terms) and [MET Norway terms](https://api.met.no/doc/TermsOfService). Open-Meteo and MET Norway data are credited under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The device translates weather symbols, converts units and groups forecasts by local date.
 - **音乐** (Music): quality, play order and your own libraries
 - **学习** (Study): dictation and the tutor
 - **插件** (Plugins): one switch per feature, with the memory used by each service
@@ -96,30 +105,96 @@ Tap **设置** (Settings) at the bottom right of the home screen, or say "打开
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="images/settings-music-display-dark.webp">
-    <img src="images/settings-music-display-light.webp" alt="Settings: the music section and the screensaver settings" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="images/settings-display-dark.webp">
+    <img src="images/settings-display-light.webp" alt="Display settings: the screensaver and automatic screen-off each have their own switch, idle time and time window" width="100%">
   </picture>
 </p>
 
-The screensaver has five styles:
+Up to six screensaver styles are available, depending on which plugins are enabled.
 
-- **大时钟** (large clock) and **翻页时钟** (flip clock): brightness fixed at 0%
-- **电子相框** (photo frame): follows the system brightness
+- **大时钟** (large clock) and **翻页时钟** (flip clock) default to the lowest visible brightness.
+- **电子相框** (photo frame) follows system brightness by default.
+- **[行情看板](#financial-markets)** shows your watchlist and can rotate through the charts. Each round ends with the market overview.
 - **[Muse 桌面](#muse-desktop-screensaver)** (Muse desktop): tasks and a family note
-- **纯黑** (pure black): switches the backlight off completely
+- **纯黑** (pure black) displays a black picture with the backlight on.
 
-For a darker screensaver, turn on **自动熄屏** (automatic screen-off) to dim it further at the set time. Turning off **屏保总开关** (screensaver on/off) stops the screensaver and keeps the style you chose.
+Go to **设置 → 显示** (Settings → Display) on the device or **设置 → 屏幕与声音** (Settings → Screen and sound) in the web admin. The screensaver and automatic screen-off each have their own switch, idle delay and optional schedule. With scheduling off, an enabled rule applies all day. Turning a rule off preserves your selections. Screensaver brightness can use the style default, follow the system or use a custom level.
+
+Both timers start at the last interaction. When both rules apply, a two-minute screensaver and a three-minute screen-off show the saver at minute two and turn off the backlight at minute three. If both are due together, the display goes straight to sleep. Music keeps playing.
+
+To keep the screen lit by day, schedule automatic screen-off for **23:00 to 06:30**. With a three-minute delay, the screen turns off at 23:00 if already idle for three minutes, or at 23:02 if last used at 22:59. Enable **时段结束时亮屏** to restore the display in the morning, directly to the screensaver if due. A screen you turned off manually stays off.
+
+The full-screen photo frame follows the automatic screen-off rule. To see what woke the screen, open **设置 → 屏幕与声音 → 亮屏记录** (Settings → Screen and sound → Screen record) in the web admin.
+
+## Financial markets
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="images/market-dark.webp">
+    <img src="images/market-light.webp" alt="Financial markets: in landscape, today's chart of the Shanghai Composite with the watchlist beside it; in portrait, the overview page with major indexes, rising and falling stocks, turnover and industries" width="100%">
+  </picture>
+</p>
+
+1. In the web admin, switch on **金融行情** under **设置 → 功能开关** (Settings → Features). Its own page then appears in the menu on the left. Tap **行情** on the home screen to see the board.
+2. The watchlist holds 1 to 64 instruments. Edit it in the web admin or on the screen. Landscape uses one column and portrait uses two. Swipe vertically through the list to see more than eight. Tap **默认排序** in the corner of the list to sort by the biggest gain or the biggest loss.
+3. The board has three tabs in both orientations. Set the default period, colors, polling interval and optional rotation in the web admin. Tap **设为屏保** separately to make it the screensaver.
+
+- **自选** (watchlist): tap an instrument to change the main chart. Choose intraday, five days, or daily, weekly and monthly candles, with volume below. Hold a finger on the chart to read the price at that moment. The figures above include open, previous close, range, turnover, P/E, days up or down in a row, averages and the distance from the one-year high and low. Figures the source does not provide are left out. Candles of stocks are adjusted for dividends and splits. Tap the star beside the name to add the instrument to the watchlist or take it off
+- **大盘** (markets) has six pages: favorites, mainland China, Hong Kong, the US, Asia and Europe, and gold, currencies and bonds. Each lists 14 indices, companies or rates. Tap a row to see the chart. Below are breadth and turnover of the mainland market and four rankings: industries, concepts, biggest moves and most traded. Tap an industry or concept for its leading stock, or a stock for its chart
+- **期货** (futures) offers 85 continuous series in eight groups: favorites, financial, energy, precious metals, base metals, ferrous metals, chemicals and agriculture. Chinese contracts use the previous settlement for the daily change. Overseas contracts use the reference price from the feed. Stock index futures show the gap to the index, and Chinese contracts show open interest and its change today. Check the price unit. Rolling to a new contract can cause a price gap
+
+**Editing the watchlist in the web admin.** Every change is saved at once and reaches the screen within about 15 seconds.
+
+- Type a name, pinyin initials or a code and press Enter. Mainland codes look like 600519, Hong Kong codes like 00700 and US tickers like AAPL. Paste a whole list of names or codes, separated by spaces, commas or line breaks, to add them all
+- **从常用品种里挑** lists common indices, companies, currencies, metals and futures by group. Tap to add, tap again to remove
+- Drag the dots on the left to reorder, use the arrow keys, or move an item to the top. **撤销** brings back a removed item
+- With two screens, use **复制清单** on one and paste into the search box of the other
+- **检测全部来源** checks availability, response times and timestamps
+
+**Refresh rate.** Automatic polling during trading starts at about 3 seconds for mainland, Hong Kong and US securities and futures, 5 for crypto, 10 for Asian and European indices and spot metals, 20 for currencies and 30 for government bonds. Manual options are 3, 5, 10, 15 or 30 seconds and 1, 2 or 5 minutes. The per-market minimums still apply. Polling slows down in the screensaver and usually falls to every 5 minutes after the close. Check the quote timestamp. Faster polling cannot remove a feed delay.
+
+**Sources.** Automatic mode asks Tencent first for mainland, Hong Kong and US securities, Eastmoney for spot metals, Sina for other global indices, futures, currencies and bonds, and Coinbase for crypto. If Sina does not answer, quotes of Chinese futures come from Eastmoney, of overseas futures from Tencent, and currencies, the dollar index and the US bond can use Tencent or Yahoo. A few instruments, such as the Chinese bond and the FTSE A50 future, only have Sina. Quotes and charts have separate fallbacks. In the market overview, the distribution of gains and losses comes from Eastmoney, which clears it at midnight. Until the market opens, the card shows the result of the last session, and charts show the last session with its date. From 9:15 shares show the price of the opening auction, and at 9:30 everything switches to the new day. Turnover and the rankings come from Tencent, with Eastmoney as the backup for industries. If one block is unavailable, only that block says so. The screen requests data while the board or screensaver is visible or when you run a check. Text typed into the search box is sent to Tencent's stock search. Look at the timestamp and labels for delayed or cached quotes, daily bars and gaps. Coverage depends on the instrument and network.
+
+**Switching sources.** If the preferred source stays silent for a second, fails, or its prices stand still during trading hours, the next one is asked at once. Only the instruments without valid data switch, and they are marked **备用** (fallback). A source that failed rests for 15 seconds, or up to 2 minutes if it keeps failing, and is used again once it recovers. Older quotes cannot replace newer ones. The chart and price can use different sources, and cached charts are marked **缓存**. If the previous close is missing, an earlier session will not be substituted.
+
+- After the daytime session, Au99.99 prioritizes the [Shanghai Gold Exchange close](https://www.sge.com.cn/sjzx/quotation_daily_new) until evening trading starts.
+- The [Gold API](https://gold-api.com/faqs) fallback provides spot gold and silver prices in USD per troy ounce. It has no previous close of its own, so the change is calculated from the one another source has given for the same day. **仅现价** means no source has given one yet, and the change is left blank.
+- BTC and ETH use [Coinbase trades](https://docs.cdp.coinbase.com/api-reference/exchange-api/rest-api/products/get-product-ticker) and a UTC daily boundary. The board displays a dated daily bar if the latest trade cannot be matched to that session. Yahoo and Coinbase use the screen's existing proxy settings.
+
+To prioritize Hithink for mainland equity and index snapshots, set an admin password first. Use a secure connection to enter your own [Financial-API](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/README.md) key and select **同花顺**. The key is stored on this screen. Automatic mode stops using it. Select the delete option and save to remove it.
+
+## Server monitoring
+
+Go to **Settings → Server monitoring** in the web admin. Existing installations keep Nezha and send no requests to Kuma. Choosing Kuma alone pauses Nezha without deleting its settings. With both enabled, tap 服务 or swipe horizontally to switch from the Nezha view.
+
+### Nezha
+
+- Use Nezha V1 or later. Enter only the front part of the address, such as `https://nezha.example.org`. Tap **测试** (Test), check the server count, then save. The display connects shortly after
+- The dashboard must allow guests, and the servers you want to see must not be hidden from guests. If a reverse proxy sits in front of it, let WebSocket connections through
+- Prices, expiry dates and traffic plans come from the [public note](https://nezha.wiki/en_US/guide/servers.html) of each server. Servers marked as auto-renewing raise no alarm before they renew
+- When a server stops reporting, its card turns red at once. The alert and the outage record follow after a full minute. When most servers go silent together, the dashboard is the likely cause, so the display says 没有上报 (no reports) and records no separate outages
+
+### Uptime Kuma
+
+- For a **public status page**, enter the full URL, such as `https://kuma.example.org/status/home`. Include the status slug even for a custom domain. Only monitors published on that page are shown.
+- For **metrics**, enter the HTTPS site URL and a Kuma API key. The display reads `/metrics` directly. Creating the first key disables username and password authentication for that endpoint. Check existing collectors first. [Kuma key documentation](https://github.com/louislam/uptime-kuma/wiki/Prometheus-API-Keys)
+- Test the connection, check the count and save. Kuma connects directly and does not use the Nezha proxy. Enter a new key when the endpoint changes. To delete stored Kuma settings, switch back to Nezha and check the removal option. Sanitized backups exclude Kuma settings. Protect full backups because they include the key.
+
+The display supports up to 128 monitors, eight per page. Pages rotate every 15 seconds. Tap the page number to pause or resume. The last 36 checks run from left to right. Green means up, red down, amber pending and blue maintenance. Outages and recoveries appear on screen. A failed connection to Kuma dims the last readings and marks them stale.
+
+The display normally samples once per minute. When public heartbeat timestamps are available to estimate the interval, a monitor becomes unknown after the longer of five minutes or three times the longest recent interval plus 90 seconds. It uses upstream 24-hour and 7-day availability if provided. Otherwise, it shows the local sample duration next to the window and counts only up and down samples. History is saved about every 15 minutes, so a restart can lose recent samples. A dash means latency or certificate data is unavailable.
 
 ## Switch the desktop theme
 
 Open **主题商店** (Theme store) in the web admin and tap a theme to see it in landscape, portrait, dark and light. Tap **换上这个主题** (Use this theme) and the screen changes within a few seconds, without a restart.
 
 - **经典桌面** (Classic): time, weather, calendar, music and the dock on one page
+- **窗景** (Vista): a quiet landscape photo fills the screen, with the time and weather written on it and everything else on frosted glass. The photo changes with the weather and the time of day, with separate sets for dark and light. Tap the date for the calendar and the weather for the full forecast. The dock is a single row; on a portrait screen, swipe it sideways when the buttons don't all fit. Alarms and messages, the toolbox, music, AI tutor, servers, settings and ringing alarms take on the same look; the photo frame, screensaver, phone pages and web admin stay as they are
 - **画报** (Gallery): photos fill the screen, and one tap brings up the calendar, music and dock. The photos come from the digital photo frame; without any, you see landscapes that follow the weather
 - **小伙伴** (Buddy): a little ball that lives on a black screen. Its eyes open wide when you call XiaoZhi, and its mouth moves as it answers
 - **光谱** (Spectrum): a ring of light moves with the song that is playing. Tap the ring to listen full screen, or swipe on it: left and right to change songs, up and down for the volume. Tap the song title for lyrics, the time for a desk clock, or the top right corner for all apps
 
-Each theme keeps its own order of dock buttons, and you can turn off the ones you don't use.
+You can reorder the dock buttons and turn off the ones you don't use. All themes share one dock, so switching themes keeps the order. When you update from an older version, the dock of the theme you are using is kept.
 
 ## Your own wake word
 
@@ -130,6 +205,7 @@ Add it under **设置 → 小智**. It works right away, without a restart.
 - Characters with several readings are shown in blue; tap one to change the reading
 - Save up to 5, with 2 active at a time. 你好小智, 小爱同学 and 你好豆包 always stay available
 - Tap **试喊检测** (trial test) and say it within 18 seconds to see how well it works. The test never starts a real conversation
+- **灵敏度** (sensitivity) has three choices: **默认** (default) for everyday use, **防误醒** if the TV is often on and the screen wakes by itself, **高灵敏** for calling from far away or in a soft voice
 
 ## Wireless mic and Xiaomi remote
 
@@ -148,15 +224,39 @@ Recording is blocked during calls and when the hardware microphone is off. If a 
 
 ## Connecting your music library
 
-Enter it on the screen under **设置 → 音乐** (Settings → Music) or in the web admin. All three can be on at the same time:
+Enter it in the web admin under **本地歌曲 → NAS、飞牛** (Local songs → NAS, fnOS), or on the screen under **设置 → 音乐** (Settings → Music). All three can be on at the same time:
 
 - **NAS** (OpenSubsonic / Navidrome / Gonic): an address like `http://192.168.1.10:4533`
-- **fnOS Music** (飞牛音乐): an address like `http://192.168.1.10:5666`, with your fnOS account
+- **fnOS Music** (飞牛音乐): an address like `http://192.168.1.10:5666`, with your fnOS account. If you normally sign in to it through your NAS account, first set a music password for that account in fnOS Music
 - **SMB share**: an address like `smb://192.168.1.10/music`; shares without a password need no account
 
 You can rename each library. fnOS Music support is new; if it does not connect, please open an [issue](https://github.com/fubin0478/thinksmart-view/issues).
 
 Songs on the device or a USB drive need no setup: file names like "artist - title" are recognized, and covers and `.lrc` lyrics in the same folder are shown as well.
+
+## What to say for music and stories
+
+Say 「你好小智」 first, then what you want (the assistant speaks Chinese):
+
+- **What to play**: 「放周杰伦的晴天」 (a song by a singer), 「放我喜欢的歌」 (your liked songs), or the name of one of your own QQ playlists, such as 「放跑步歌单」
+- **What is playing**: 「下一首」 (next), 「从头放」 (from the beginning), 「快进一分钟」 (one minute ahead), 「放第三首」 (the third song), 「单曲循环」 (repeat one), 「收藏这首」 (like it)
+- **Stories and storytelling**: 「继续讲故事」 goes on with the one you heard last; 「三国演义第三回」 plays that chapter, and if it is not in the list you hear which one comes closest
+- **Timers**: 「放雨声，半小时后关」 (rain, off in half an hour), 「听完这首就停」 (stop after this song)
+
+When a song cannot be played it says why, for example no internet, an expired QQ Music login, or a file that is gone.
+
+Rain, waves, crickets and the other nature sounds are real recordings, cut from nine free tracks on QQ Music; the installer does not contain them. The first time you play one, the screen starts with a simple stand-in, saves the short piece it needs and changes over by itself, usually within half a minute and without a login. After that it plays offline too. All nine take about 160 MB.
+
+## Alarms, reminders and small tools
+
+Tap them on the screen, or say 「你好小智」 and then what you want:
+
+- **Alarms**: tap 「编辑」 (edit) to change the time, repeat rule or name, or say 「把 7 点的闹钟改到 6 点 50」 (move the 7:00 alarm to 6:50). 「工作日」 (workdays) follows Chinese public holidays and make-up workdays
+- **Timers**: several can run at once, such as noodles for 8 minutes and soup for 40. 「还剩多久」 (how long is left) tells you each of them
+- **Reminders**: up to a year ahead, or every month: 「每月 15 号提醒我交物业费」 (remind me on the 15th of every month). On the phone page you can pick a date
+- **Medicine**: when it rings, tap 「吃过了，打勾」 or say 「药吃过了」 (taken). If nobody answers it rings once more after 10 minutes. Tick a dose you took early and it does not ring; pause a medicine for a few days and the course is extended
+- **Time and exchange rates**: 「纽约现在几点」 (the time in New York), 「东京和我们差几个小时」 (the difference to Tokyo) and 「100 美元是多少人民币」 (100 dollars in yuan) are answered without a web search
+- **Timetable**: it shows an example until you fill it in; tap 「编辑排课」 to enter your own lessons. Holidays are skipped; for a make-up school day, follow the school's notice
 
 ## Using an Immich album as a screensaver
 
@@ -176,6 +276,22 @@ When hourly sync is enabled, additions and removals are picked up on the next sy
 - **With a document camera**: point it at the exercise book. It stays quiet while the child writes, checks the page a few seconds after the pen stops and marks the step that went wrong. It can also photograph word lists for dictation
 - **Placement**: standing upright is best for tutoring; the layout turns to portrait by itself
 - **Power**: always connect document cameras and USB drives to a USB hub with its own 5V or PD power supply, not directly to the device
+
+## Muse device chat
+
+Displays paired with the same account can keep separate conversations. New installations and upgrades use the main chat by default. Set up each display that needs its own chat.
+
+1. Open **Muse** on the display and tap **主会话** (main chat) at the top. In the web admin, open **Muse 云电脑 → 状态 → 对话位置**.
+2. Choose **本机专属** (device chat). You can change the local display name. Review the test message and tap **发送一条测试消息并启用** to send it to Muse and enable the chat. The display stays silent.
+3. Once verified, typed questions, spoken questions and live calls share this display’s **daily chat** across days. Call verification appears after the first successful connection.
+
+Each Muse account has one **main chat** that displays on that account can share. Each display with device chat enabled gets its own daily chat. The first synchronized digest, task update or automatic alert opens a separate **reports chat** for that display. Two displays on one account can therefore use up to five chats. A single display on another account can use up to three. Your report settings stay as they were.
+
+Ask “刚才的早报说了什么” in the device chat to refer to the last morning digest. The display can reference up to 24 recent summaries confirmed as delivered within the last 48 hours. Local-only digests, unconfirmed deliveries and test reports are excluded. This requires permission to read family information. Monitoring alerts also require monitor read access.
+
+If confirmation is pending, tap **检查并启用** to check without sending another message. Finish any active call before switching. Switching to the main chat moves regular questions and manual relays there. Live calls stay in the daily chat and automatic reports stay in the reports chat. All chats retain their histories. Clearing messages in the admin removes only the selected chat’s local history.
+
+Confirm your choice again on a replacement display or after pairing with another account. The phone still chooses where to send its own messages. Chats on the same account share account permissions.
 
 ## Muse family assistant
 
@@ -198,7 +314,7 @@ In **Muse 云电脑 → 家庭与文件** (Family and files), choose under **家
 - **自动** (Auto, the default): prefers a NAS authorized on this display and uses local storage if there is no grant
 - **只用本机** (Local only) or **只用 NAS** (NAS only): NAS only needs an authorized NAS
 
-Create a subfolder such as `知识库` at that location, enter its relative path, enable indexing and save. This choice is independent of the default file destination.
+Enter a folder name such as `知识库`, turn on **让 Muse 能搜家里的资料** (let Muse search these files) and save. If the folder does not exist yet, the page says so and **建这个文件夹** (create this folder) makes it. This choice is independent of the default file destination.
 
 Search by filename or keyword, check the excerpt and its source line or page, then edit and confirm the draft to create or extend a checklist. Indexing checks for changes every 15 minutes and on demand.
 
@@ -267,7 +383,11 @@ In the paired **Muse app** on your phone, name the target display. Try these req
 - Attach a PDF and say “Save this PDF to the default workspace on the display. Show its name, size and location with a Received button.”
 
 - **On the screen**: a capsule expands into a card after about a second. Tap the image to enlarge it, the arrow to collapse the card, or the title to reopen it. Use **下一个** (Next) to switch cards
-- **Replies**: a tap on a choice sends a single reply through Muse. Closing the popup leaves the choice open
+- **Choose an answer** on the display or in the web admin’s Muse inbox. A check mark confirms that the display recorded your choice. If both screens submit, only the first choice counts. You can retry a failed submission. Closing the popup leaves the choice open. Device actions and family assistant confirmations still require the display.
+- **For quizzes**, ask Muse to reuse one `question_group` per round. A new question replaces unanswered choices from that group in the same chat and call within ten minutes. Separate polls and attachments stay available.
+- **Spoken feedback** plays at most once per selection. Two consecutive questions can have the same verdict. Moving to the next question in the group, making a new selection or speaking interrupts the previous feedback. Your saved choice stays visible.
+- **On a slow connection**, you only need to tap once. After a brief disconnect the display tries to listen again once. It skips speech if it cannot match the reply to your selection.
+- **During a call**, the display can read a short reply during a pause if it can match the response to this call and your exact choice. Quiet hours, mute or ending the call suppress playback. Answers stay out of scheduled reports. If a private call is active while the screen is showing the shared chat, end the call, switch to the device chat and resend the choice card.
 - **How long it stays**: the card folds after about 45 seconds and leaves the overlay after ten minutes. Recent cards stay in **Muse** on the display
 - **Quiet times**: popups default to no speech. During scheduled quiet hours a lit screen, including a visible clock screensaver, shows phone cards silently. If the screen is off, the card goes to the inbox without waking the display or popping up later. Manual Quiet and Goodnight scenes keep cards in the inbox
 
@@ -290,7 +410,7 @@ Enable the Muse plugin and screensaver, then choose **设置 → 显示 → 屏�
 
 - **Time and tasks**: the clock and lake scene follow local time. The display shows available weather, the pinned or earliest task with up to three unfinished items, upcoming tasks, and one household note. Tap to exit, then edit lists in **Muse → 家庭助手**. Without tasks or a note, the clock takes center stage
 - **Let Muse manage it**: ask Muse on the phone to pin a checklist or “Leave a note on the Muse desktop for six hours saying dinner is at six.” A new note replaces the previous one. It holds up to 48 characters and stays for 24 hours unless you ask for 1 to 168 hours. To clear it, ask Muse to remove the desktop note
-- **Privacy and permissions**: only share content suitable for everyone near the screen. The display refreshes local data about once per minute while visible. Home read is required. Inbox counts require storage read and exclude file content. Posting a note also requires home write and card permissions. Notes do not wake the display. Screen-off hides the panel and night skip still applies. Disabling Muse falls back to the flip clock
+- **Privacy and permissions**: only share content suitable for everyone near the screen. The display refreshes local data about once per minute while visible. Home read is required. Inbox counts require storage read and exclude file content. Posting a note also requires home write and card permissions. Notes do not wake the display. The panel follows the screensaver schedule and stays hidden while the screen is off. Disabling Muse falls back to the flip clock
 
 <details>
 <summary>For developers</summary>

@@ -1,7 +1,7 @@
 // 设置页里属于整机的部分（2026-11-27）：小智的唤醒 / 音色 / 记忆、天气（城市搜索）、音乐、学习、系统。
 // 一栏打开时才去读（GET /api/settings?part=…），改一项存一项（POST /api/settings），界面先变、没存上再变回来。
 // 亮度、主题、音量、熄屏、Wi-Fi、蓝牙、AirPlay、清除、关机、对话在 app.js 里。
-(() => {
+document.currentScript.mountSettings = function (listen, clean) {
   const PART = { voice: 'assistant', weather: 'home', music: 'music', study: 'study', plugins: 'plugins', sys: 'system' };
   const D = {};            // last known values per part: assistant, voice, music, home, study, system
   const loadedAt = {};
@@ -28,11 +28,16 @@
       el.className = 'save-pill';
     }
   }
-  addEventListener('ts-settings-save', e => setSaveBadge(e.detail || 'ok'));
+  listen(window, 'ts-settings-save', e => setSaveBadge(e.detail || 'ok'));
 
   const getCache = {};
   const api = async (path, body, opts = {}) => {
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), opts.timeoutMs || 25000);
+    const onExtAbort = () => ctl.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) ctl.abort();
+      else opts.signal.addEventListener('abort', onExtAbort, { once: true });
+    }
     try {
       const prev = !body ? getCache[path] : null;
       const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal, keepalive: !!opts.keepalive }
@@ -52,21 +57,33 @@
     } catch (e) {
       if (opts.throwOnNetErr) throw e;
       return { ok: false, error: '没有响应，稍后再试' };
-    } finally { clearTimeout(t); }
+    } finally {
+      clearTimeout(t);
+      if (opts.signal) opts.signal.removeEventListener('abort', onExtAbort);
+    }
   };
   const take = j => { for (const k of ['assistant', 'voice', 'music', 'home', 'study', 'system']) if (k in j && (j.ok || j[k] !== null || D[k] === undefined)) D[k] = j[k]; };
 
   const failedPart = {};
   const loadReq = {};
+  const partReady = part => (part === 'assistant' ? !!(D.assistant && D.voice) : D[part] != null);
+  // 那边的服务正在重启、还没起来：这一栏开着就隔 4 秒再读一次（最多一分多钟），好了自己出来，不用退出去再进
+  let retryT = 0, retryN = 0;
+  function retryPart(part) {
+    clearTimeout(retryT);
+    if (partReady(part)) { retryN = 0; return; }
+    if (PART[cur] !== part || retryN >= 20 || document.hidden || !$('settings').classList.contains('on')) return;
+    retryT = setTimeout(() => { if (PART[cur] === part && $('settings').classList.contains('on')) { retryN++; load(part, true); } }, 4000);
+  }
   async function load(part, force) {
-    const partReady = part === 'assistant' ? (D.assistant && D.voice) : (D[part] != null);
-    if (!force && loadedAt[part] && Date.now() - loadedAt[part] < 45000 && partReady) return;
+    if (!force && loadedAt[part] && Date.now() - loadedAt[part] < 45000 && partReady(part)) return;
     if (!force && loadReq[part]) return loadReq[part];
     const req = (async () => {
       try {
         const j = await api('/api/settings?part=' + part);
-        if (j.ok) { take(j); if (part === 'assistant' ? (D.assistant && D.voice) : (D[part] != null)) loadedAt[part] = Date.now(); delete failedPart[part]; } else if (!(part in loadedAt)) { D[part === 'assistant' ? 'assistant' : part] = null; failedPart[part] = true; }
+        if (j.ok) { take(j); if (partReady(part)) { loadedAt[part] = Date.now(); delete failedPart[part]; } else failedPart[part] = true; } else if (!(part in loadedAt)) { D[part === 'assistant' ? 'assistant' : part] = null; failedPart[part] = true; }
         paint();
+        retryPart(part);
       } finally {
         if (loadReq[part] === req) delete loadReq[part];
       }
@@ -140,20 +157,19 @@
   const box = inner => `<div class="box">${inner}</div>`;
   const adv = (key, title, summary, inner) => `<button type="button" class="adv-toggle" data-c="adv" data-v="${key}" aria-expanded="${!!advOpen[key]}"><span>${esc(title)}<small>${esc(summary)}</small></span>${chev(!!advOpen[key])}</button><div class="adv-body${advOpen[key] ? ' open' : ''}">${inner}</div>`;
   const put = (id, html) => { const el = $(id); if (el && el.__html !== html) { el.__html = html; el.innerHTML = html; } };
-  const down = what => `<div class="loading">${esc(what)}没有响应，过一会儿再打开</div>`;
+  const down = what => `<div class="loading">${esc(what)}没有响应，恢复后会自动显示</div>`;
 
   /* ---- 小智 ---- */
   const THR_LO = .10, THR_HI = .60;
   const thrToPct = t => Math.round((THR_HI - t) / (THR_HI - THR_LO) * 100);
   const pctToThr = p => Math.round((THR_HI - p / 100 * (THR_HI - THR_LO)) * 100) / 100;
-  const thrWord = t => t <= .17 ? '很灵敏' : t <= .24 ? '灵敏' : t <= .34 ? '适中' : '不易误醒';
+  // [r111] 三档：防误醒、默认、高灵敏。每档是一整套数值，和管理后台共用一份（thinksmart_wakeword.py 的 WAKE_LEVELS）
+  const wakeLevels = () => (D.assistant && D.assistant.wake_levels) || [];
+  const wakeLevel = t => { const l = wakeLevels(); return l.find(x => t > x.above + 1e-6) || l[l.length - 1] || null; };
   function syncThrPresets(t) {
-    const rowEl = $('thrRow');
+    const rowEl = $('thrRow'), now = wakeLevel(t);
     if (!rowEl) return;
-    const grpIdx = t > 0.34 ? '0.40' : t > 0.19 ? '0.25' : '0.16';
-    for (const b of rowEl.querySelectorAll('button[data-c="thr-preset"]')) {
-      b.classList.toggle('on', b.dataset.v === grpIdx);
-    }
+    for (const b of rowEl.querySelectorAll('button[data-c="thr-preset"]')) b.classList.toggle('on', !!now && b.dataset.v === now.id);
   }
   const wkCustom = { text: '', readings: null, preview: null, busy: false, composing: false, seq: 0, timer: 0, armedDel: null };
   let wkTestActive = false, wkTestLeft = 0, wkTestTick = 0, wkTestMsg = '', wkTestKind = '';
@@ -226,14 +242,14 @@
       toast(wkTestMsg, 'error');
     }
   }
-  addEventListener('pagehide', () => stopWakeTest(true));
-  addEventListener('ts-wake-test', e => {
+  listen(window, 'pagehide', () => stopWakeTest(true));
+  listen(window, 'ts-wake-test', e => {
     const d = e && e.detail;
     if (!wkTestId || !d || d.test_id !== wkTestId) return;
     if (d.ok) {
       wkTestKind = 'ok';
       wkTestMsg = `检测成功！已命中「${d.label || '唤醒词'}」${d.text ? '（复核识别：' + d.text + '）' : ''}`;
-      toast(`唤醒测试通过：「${d.label || '唤醒词'}」`);
+      toast(`唤醒测试通过：「${d.label || '唤醒词'}」`, 'ok');
     } else if (d.cancelled) {
       wkTestKind = 'bad';
       wkTestMsg = d.reason === 'mic_off' ? '机身麦克风已关，试喊检测已取消' : '试喊检测已中断，请重新点击检测';
@@ -465,27 +481,27 @@
     const kwsGain = val('assistant', 'kws_gain_db', a.kws_gain_db);
     const kwsScore = val('assistant', 'kws_score', a.kws_score);
     const kwsPaths = val('assistant', 'kws_paths', a.kws_paths);
-    const tailHtml = row('唤醒二次确认', '醒来前再听一遍，更准但慢 2 秒左右', sw('assistant', 'wake_verify', a.wake_verify, '唤醒二次确认'))
+    const mandatory = a.wake_local_words || ['你好小智', '你好缪斯'];
+    const active = words.map(w => String(w).split('@').pop().trim())
+      .concat(musePlgOn && val('assistant', 'muse_wake_enabled', !!a.muse_wake_enabled) ? [a.muse_wake_label || '你好缪斯'] : []);
+    const fixed = active.filter(w => mandatory.includes(w)), custom = active.filter(w => !mandatory.includes(w));
+    const legacy = a.wake_verify && val('assistant', 'wake_custom_verify', a.wake_custom_verify);
+    const detail = legacy ? '沿用语音网关复核，关闭后再开启将改为本机确认' : '本机核对完整读音，只需喊一遍';
+    const tailHtml = (fixed.length ? row('默认唤醒词始终在本机确认', fixed.join('、'), '') : '')
+      + (custom.length ? row('自定义唤醒词二次确认', custom.join('、') + ' · ' + detail,
+        sw('assistant', 'wake_custom_verify', a.wake_custom_verify, '自定义唤醒词二次确认')) : '')
       + adv('wake', '高级唤醒调优', `放大 ${kwsGain} dB · 加权 ${Number(kwsScore).toFixed(1)} · 细致 ${kwsPaths}`,
         row('远处说话放大', '离得远、声音小时调大', step('assistant', 'kws_gain_db', a.kws_gain_db, 0, 24, 2, x => x + ' dB'))
         + row('唤醒词加权', '越大越容易醒', step('assistant', 'kws_score', a.kws_score, 1, 4, .5, x => Number(x).toFixed(1)))
         + row('识别细致度', '越大越不漏听，也多用点处理器', step('assistant', 'kws_paths', a.kws_paths, 4, 16, 2, x => x)));
-    const sensHtml = `<div class="rw col" id="thrRow"><div class="bar-hd" style="margin:0"><b>灵敏度</b><span id="thrTxt"></span></div><div class="bar"><input type="range" class="range" id="thrRange" min="0" max="100" step="1" aria-label="唤醒灵敏度" data-pad="14"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M8 8.5v7M16 8.5v7M4 11v2M20 11v2"/></svg><span class="bv" id="thrNum"></span></div><div class="opts three" role="group" aria-label="灵敏度预设"><button type="button" data-c="thr-preset" data-v="0.40" class="${curThr > 0.34 ? 'on' : ''}">防误醒</button><button type="button" data-c="thr-preset" data-v="0.25" class="${curThr > 0.19 && curThr <= 0.34 ? 'on' : ''}">平衡推荐</button><button type="button" data-c="thr-preset" data-v="0.16" class="${curThr <= 0.19 ? 'on' : ''}">高灵敏</button></div></div>`
+    const sensHtml = `<div class="rw col" id="thrRow"><div class="bar-hd" style="margin:0"><b>灵敏度</b><span id="thrTxt"></span></div><div class="bar"><input type="range" class="range" id="thrRange" min="0" max="100" step="1" aria-label="唤醒灵敏度" data-pad="14"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M8 8.5v7M16 8.5v7M4 11v2M20 11v2"/></svg><span class="bv" id="thrNum"></span></div><div class="opts three" role="group" aria-label="灵敏度三档">${wakeLevels().map(l => `<button type="button" data-c="thr-preset" data-v="${esc(l.id)}"${l === wakeLevel(curThr) ? ' class="on"' : ''}>${esc(l.name)}<small>${esc(l.note)}</small></button>`).join('')}</div></div>`
       + `<div id="wkSensTail">${tailHtml}</div>`;
     if (!$('thrRange') || !$('wkSensTail')) {
       put('wkSensHost', sensHtml);
       if ($('wkSensTail')) $('wkSensTail')._lastHtml = tailHtml;
     } else {
-      const thrEl = $('thrRow');
       const tailEl = $('wkSensTail');
-      if (thrEl) {
-        const buttons = thrEl.querySelectorAll('[data-c="thr-preset"]');
-        buttons.forEach(btn => {
-          const valNum = Number(btn.dataset.v);
-          const onPreset = (valNum === 0.40 && curThr > 0.34) || (valNum === 0.25 && curThr > 0.19 && curThr <= 0.34) || (valNum === 0.16 && curThr <= 0.19);
-          btn.classList.toggle('on', onPreset);
-        });
-      }
+      syncThrPresets(curThr);
       if (tailEl._lastHtml !== tailHtml) {
         tailEl._lastHtml = tailHtml;
         put('wkSensTail', tailHtml);
@@ -496,10 +512,9 @@
     const fu = val('assistant', 'follow_up_seconds', a.follow_up_seconds);
     const asr = v && v.asr && v.asr.engines.length > 1 ? `<div class="rw col"><div class="lb"><b>听写用谁</b><span>把说的话转成文字</span></div><div class="opts">${v.asr.engines.map(e => `<button type="button" class="${e.id === val('assistant', 'asr_engine', v.asr.selected) ? 'on' : ''}" data-c="seg" data-p="assistant" data-k="asr_engine" data-v="${esc(e.id)}">${esc(e.label)}<small>${esc(e.note)}</small></button>`).join('')}</div></div>` : '';
     const listenAdv = v ? adv('listen', '高级收音与断句',
-      `停顿 ${(val('assistant', 'silence_ms', v.vad.silence_ms) / 1000).toFixed(1)} 秒 · 门槛 ${Number(val('assistant', 'vad_threshold', v.vad.threshold)).toFixed(2)} · 结束 ${val('assistant', 'no_voice_close_sec', v.session.no_voice_close_sec)} 秒`,
+      `停顿 ${(val('assistant', 'silence_ms', v.vad.silence_ms) / 1000).toFixed(1)} 秒 · 门槛 ${Number(val('assistant', 'vad_threshold', v.vad.threshold)).toFixed(2)}`,
       row('说完停多久算说完', '停顿多、说得慢就调长', step('assistant', 'silence_ms', v.vad.silence_ms, 300, 2000, 100, x => (x / 1000).toFixed(1) + ' 秒'))
-      + row('收音门槛', '环境吵就调高，免得把杂音当说话', step('assistant', 'vad_threshold', v.vad.threshold, .2, .8, .05, x => Number(x).toFixed(2)))
-      + row('多久没说话算聊完', '聊完后再叫，从新的话题开始', step('assistant', 'no_voice_close_sec', v.session.no_voice_close_sec, 30, 300, 30, x => x + ' 秒'))) : '';
+      + row('收音门槛', '环境吵就调高，免得把杂音当说话', step('assistant', 'vad_threshold', v.vad.threshold, .2, .8, .05, x => Number(x).toFixed(2)))) : '';
     h += box(row('应答提示音', '喊醒时的声音', seg('assistant', 'wake_sound', a.wake_sound, [['zai', '叮＋在'], ['chime', '只叮一声'], ['off', '不出声']]))
       + row('回答完继续听', fu ? '这段时间里不用再喊小智' : '每次都要先喊小智', step('assistant', 'follow_up_seconds', a.follow_up_seconds, 0, 30, 2, x => x ? x + ' 秒' : '不听'))
       + asr + listenAdv);
@@ -513,7 +528,7 @@
         const curV = edgeList.find(x => x.value === ev) || edgeList[0];
         const curVSub = curV ? (curV.group === '普通话' ? curV.gender + '声 · ' + String(curV.style || '').split(/[，、]/)[0] : curV.group) : '';
         tb += `<button type="button" class="rw tap" data-c="adv" data-v="edgeVoices" aria-expanded="${!!advOpen.edgeVoices}"><div class="lb"><b>选择音色</b><span>点开可换普通话、粤语或方言</span></div><span class="val"><b>${esc(curV ? curV.name : ev)}</b>${curVSub ? ' · ' + esc(curVSub) : ''}${chev(!!advOpen.edgeVoices)}</span></button>`
-          + `<div class="adv-body${advOpen.edgeVoices ? ' open' : ''}"><div class="rw col"><div class="opts">${edgeList.map(x => `<button type="button" class="${x.value === ev ? 'on' : ''}" data-c="seg" data-p="assistant" data-k="edge_voice" data-v="${esc(x.value)}">${esc(x.name)}<small>${esc(x.group === '普通话' ? x.gender + '声 · ' + String(x.style || '').split(/[，、]/)[0] : x.group)}</small></button>`).join('')}</div></div></div>`
+          + `<div class="adv-body${advOpen.edgeVoices ? ' open' : ''}"><div class="rw col"><div class="opts voices">${edgeList.map(x => `<button type="button" class="${x.value === ev ? 'on' : ''}" data-c="seg" data-p="assistant" data-k="edge_voice" data-v="${esc(x.value)}">${esc(x.name)}<small>${esc(x.group === '普通话' ? x.gender + '声 · ' + String(x.style || '').split(/[，、]/)[0] : x.group)}</small></button>`).join('')}</div></div></div>`
           + row('语速', '', step('assistant', 'edge_rate', t.edge.rate, -50, 50, 5, x => (x > 0 ? '+' : '') + x + '%'))
           + row('音调', '', step('assistant', 'edge_pitch', t.edge.pitch, -50, 50, 5, x => (x > 0 ? '+' : '') + x))
           + row('说话音量', '', step('assistant', 'edge_volume', t.edge.volume, -50, 100, 10, x => (x > 0 ? '+' : '') + x + '%'));
@@ -525,7 +540,7 @@
         + row('每次带上最近几句', '越多越连贯，也越慢', step('assistant', 'max_messages', v.history.max_messages, 2, 40, 2, x => x + ' 句'), histOn ? '' : 'off')
         + row('总结成长期记忆', '更早的对话自动浓缩', sw('assistant', 'summary', v.history.summary, '总结成长期记忆'), histOn ? '' : 'off')
         + row('叫名字换模型', '说出模型名就换它来答', sw('assistant', 'call_names', v.call_names, '叫名字换模型')));
-    } else h += `<p class="note">语音网关正在启动，音色和记忆过一会儿再看。</p>`;
+    } else h += `<p class="note">语音网关还没有响应，音色和记忆恢复后会自动显示。</p>`;
     put('wkVoiceRestHost', h);
     const r = $('thrRange');
     if (r && !r.__bound) {
@@ -535,12 +550,17 @@
     }
     if (r && !r.__drag) { const t = val('assistant', 'kws_threshold', a.kws_threshold); r.value = thrToPct(t); setBarPos(r, thrToPct(t)); thrLabel(t); syncThrPresets(t); }
   }
-  function thrLabel(t) { $('thrTxt').textContent = thrWord(t) + (t <= .14 ? '，可能会误醒' : ''); $('thrNum').textContent = thrToPct(t); }
+  function thrLabel(t) {
+    const l = wakeLevel(t), now = k => k === 'kws_threshold' ? t : val('assistant', k, D.assistant[k]);
+    const tuned = l && Object.keys(l.set).some(k => Math.abs(l.set[k] - now(k)) > 1e-6);   // 下面「高级唤醒调优」改过也算
+    $('thrTxt').textContent = l ? l.name + (tuned ? '，微调过' : '') : '';
+    $('thrNum').textContent = thrToPct(t);
+  }
 
   /* ---- 天气：输入搜索找城市（拼音 / 中英文均可，不重建输入框以保住焦点与虚拟键盘） ---- */
   const wxSearch = {
-    main: { q: '', items: [], source: '', reason: '', busy: false, err: '', seq: 0, timer: 0 },
-    extra: { q: '', items: [], source: '', reason: '', busy: false, err: '', seq: 0, timer: 0 },
+    main: { q: '', items: [], source: '', reason: '', busy: false, err: '', seq: 0, timer: 0, ac: null },
+    extra: { q: '', items: [], source: '', reason: '', busy: false, err: '', seq: 0, timer: 0, ac: null },
   };
   async function runCitySearch(slot, immediate) {
     const st = wxSearch[slot];
@@ -550,6 +570,7 @@
     st.q = q;
     if (clr) clr.hidden = !inp || !inp.value.length;
     clearTimeout(st.timer);
+    if (st.ac) { try { st.ac.abort(); } catch (_) {} st.ac = null; }
     if (!q) {
       ++st.seq;
       st.items = [];
@@ -562,10 +583,13 @@
     }
     const exec = async () => {
       const mySeq = ++st.seq;
+      if (st.ac) { try { st.ac.abort(); } catch (_) {} }
+      const ac = st.ac = new AbortController();
       st.busy = true;
       st.err = '';
       paintWeatherResults(slot);
-      const j = await api('/api/settings/cities?q=' + encodeURIComponent(q));
+      const j = await api('/api/settings/cities?q=' + encodeURIComponent(q), null, { signal: ac.signal });
+      if (st.ac === ac) st.ac = null;
       if (mySeq !== st.seq) return;
       st.busy = false;
       if (j && j.ok) {
@@ -593,6 +617,7 @@
   function clearCitySearch(slot) {
     const st = wxSearch[slot];
     clearTimeout(st.timer);
+    if (st.ac) { try { st.ac.abort(); } catch (_) {} st.ac = null; }
     ++st.seq;
     st.q = '';
     st.items = [];
@@ -667,7 +692,7 @@
     if (h0 === null) {
       msgEl.hidden = false;
       bodyEl.hidden = true;
-      put('wxStateMsg', (loadedAt.home || failedPart.home) ? '主页服务没有响应，过一会儿再打开' : '正在读取…');
+      put('wxStateMsg', (loadedAt.home || failedPart.home) ? '主页服务没有响应，恢复后会自动显示' : '正在读取…');
       return;
     }
     msgEl.hidden = true;
@@ -699,7 +724,7 @@
       const noQw = h0.qweather_configured === false;
       hintEl.hidden = !noQw;
       hintEl.textContent = noQw
-        ? '当前未配置和风天气，大屏与语音自动使用免 Key 天气（Open-Meteo），支持全球城市搜索与 7 天/24 小时预报；如需国内灾害预警与更高精度站点实况，可在网页管理后台配置和风天气。'
+        ? '未配置和风天气时，设备依次尝试 Open-Meteo、MET Norway 和 7Timer!。天气页标明预报来源。需要官方预警时，可在网页后台配置和风天气。'
         : '';
     }
     paintWeatherResults('main');
@@ -915,7 +940,7 @@
       if (y(body) + body.offsetHeight > p.scrollTop + p.clientHeight) p.scrollTop = y($('nasCard_' + src)) - 8;
     });
   }
-  addEventListener('ts-settings-part', e => {
+  listen(window, 'ts-settings-part', e => {
     const { section, part } = (e && e.detail) || {};
     if (section === 'music' && nasDrafts[part]) openNasForm(part);
   });
@@ -1077,7 +1102,7 @@
     if (s.disk && s.disk.total > 0) {
       const pct = Math.min(100, Math.max(0, Math.round(s.disk.used / s.disk.total * 100)));
       const bcls = pct >= 85 ? 'bad' : pct >= 70 ? 'warn' : '';
-      diskText = `${gb(s.disk.used)} / ${gb(s.disk.total)} · ${pct}%`;
+      diskText = `${gb(s.disk.used).replace(' GB', '')} / ${gb(s.disk.total)} · ${pct}%`;   // 竖版格子窄，两位数时百分比会被省掉
       diskBar = `<div class="fact-bar"><i class="${bcls}" style="width:${pct}%"></i></div>`;
     }
     put('facts', f('语音', s.audio && s.hub ? '正常' : s.audio ? '网关没响应' : '音频异常', s.audio && s.hub ? 'ok' : 'bad')
@@ -1270,6 +1295,7 @@
     const chk = otaState.check || null;
     const bks = Array.isArray(otaState.backups) ? otaState.backups : [];
     const busy = !!(otaState.busy || otaBusy);
+    window.__tsOtaBusy = !!otaState.busy;
     const ver = fmtVer(inst.version);
     window.__tsOtaVersion = ver;
     if ($('updSub')) $('updSub').textContent = `版本 ${ver}`;
@@ -1292,7 +1318,7 @@
     const autoOn = !!cfg.auto_update;
     const mirrorOn = !!cfg.mirror;
     const mirrorHint = mirrorOn && cfg.mirror !== 'auto' ? esc(cfg.mirror) : '第三方镜像';
-    host.innerHTML = `<div class="rw${busy ? ' col' : ''}"><div class="lb"><b>在线更新（稳定版）</b><span>${esc(subTxt)}</span>${showBar}${showNotes}</div>`
+    host.innerHTML = `<div class="rw${busy || showNotes ? ' col' : ''}"><div class="lb"><b>在线更新（稳定版）</b><span>${esc(subTxt)}</span>${showBar}${showNotes}</div>`
       + `<div class="ota-acts"><button type="button" class="bt" data-c="ota-check" ${busy ? 'disabled' : ''}>${otaBusy && otaAction === 'check' ? '检查中…' : '检查更新'}</button>${applyBtn}${rbBtn}</div></div>`
       + `<div class="rw"><div class="lb"><b>凌晨空闲自动更新</b><span>03:30 后检查，播放、通话或专注时跳过，安装异常自动回滚</span></div>`
       + `<button type="button" class="switch" role="switch" aria-checked="${autoOn ? 'true' : 'false'}" aria-label="凌晨空闲自动更新" data-c="ota-auto" data-next="${autoOn ? '0' : '1'}" ${busy ? 'disabled' : ''}><i></i></button></div>`
@@ -1379,7 +1405,7 @@
     const statParts = [];
     if (actMb != null) statParts.push(`运行 ${actMb} MB`);
     if (savedMb > 0) statParts.push(`已省约 ${savedMb} MB`);
-    else statParts.push('全部后台已开启');
+    else if (plgState.plugins.every(x => x.kind !== 'service' || x.installed === false || x.enabled)) statParts.push('全部后台已开启');
     const rowHtml = it => {
       const notInst = it.kind === 'service' && it.installed === false;
       const on = !notInst && !!it.enabled && effFlags[it.id] !== false;
@@ -1387,8 +1413,8 @@
       if (it.kind === 'service') {
         if (notInst) sub = '本机未安装该可选服务 · ' + sub;
         else if (it.active === true && it.pss_mb != null) sub = `运行中 · ${it.pss_mb} MB · ` + sub;
+        else if (it.on_demand) sub = `${!on ? '已关闭 · ' : it.active === false ? '休眠中 · ' : ''}${sub}（${it.on_demand}）`;      // r109: 关不关都不省内存，照实说
         else if (!on) sub = `已关闭（省约 ${it.est_mb || 0} MB）· ` + sub;
-        else if (it.id === 'tutor' && it.active === false) sub = '按需待命 · ' + sub;
         else if (it.id === 'muse' && it.active === false) sub = '待配对/待安装 · ' + sub;
         if (it.warn && on) sub += `（${it.warn}）`;
       }
@@ -1452,8 +1478,9 @@
   }
 
   /* ---- 打开 / 换栏：读这一栏要的 ---- */
-  addEventListener('ts-settings-section', e => {
+  listen(window, 'ts-settings-section', e => {
     cur = e.detail;
+    retryN = 0;
     if (cur !== 'voice') stopWakeTest(true);
     if (cur === 'plugins') loadPlugins(false);
     else {
@@ -1463,7 +1490,7 @@
     }
     paint();
   });
-  addEventListener('ts-voice-tool', e => {
+  listen(window, 'ts-voice-tool', e => {
     const t = e && e.detail;
     if (!t || t.source === 'hub') return;
     for (const k of Object.keys(loadedAt)) delete loadedAt[k];
@@ -1471,7 +1498,7 @@
       for (const p of [].concat(PART[cur] || [])) load(p, true);
     }
   });
-  addEventListener('ts-plugins-changed', e => {
+  listen(window, 'ts-plugins-changed', e => {
     const det = e && e.detail;
     if (det && typeof det === 'object') {
       if (!plgState) plgState = {};
@@ -1489,7 +1516,7 @@
       else if (cur === 'music') load('music', true).then(() => nasCheckLive());
     }
   });
-  addEventListener('ts-ota-changed', e => {
+  listen(window, 'ts-ota-changed', e => {
     const j = e && e.detail;
     if (!j || typeof j !== 'object') return;
     otaState = j;
@@ -1497,7 +1524,7 @@
     if ($('settings').classList.contains('on') && cur === 'sys') paintOta();
     scheduleOtaPoll();
   });
-  addEventListener('ts-assistant-changed', e => {
+  listen(window, 'ts-assistant-changed', e => {
     const d = e && e.detail;
     if (!d || typeof d !== 'object') return;
     if (pending.assistant || inflight.assistant) return;
@@ -1506,13 +1533,13 @@
     delete failedPart.assistant;
     if ($('settings').classList.contains('on') && cur === 'voice') paintVoice();
   });
-  document.addEventListener('visibilitychange', () => {
+  listen(document, 'visibilitychange', () => {
     if (!document.hidden && otaState && otaState.busy && $('settings').classList.contains('on') && cur === 'sys') {
       loadOta(true);
     }
   });
   let sysTimer = 0;
-  new MutationObserver(() => {
+  const settingsObserver = new MutationObserver(() => {
     const on = $('settings').classList.contains('on');
     clearInterval(sysTimer); sysTimer = 0;
     if (on) {
@@ -1529,6 +1556,7 @@
       paint();
     } else {
       stopWakeTest(true);
+      stopStepHold();
       stopOtaPoll();
       otaRbArmed = 0;
       otaApplyArmed = 0;
@@ -1547,12 +1575,14 @@
       advOpen.wake = advOpen.listen = advOpen.edgeVoices = advOpen.study = false;
       setSaveBadge('');
     }
-  }).observe($('settings'), { attributes: true, attributeFilter: ['class'] });
+  });
+  settingsObserver.observe($('settings'), { attributes: true, attributeFilter: ['class'] });
   function stepOnce(b) {
     if (!b || b.disabled) return false;
     const { p, k } = b.dataset;
     const lo = +b.dataset.lo, hi = +b.dataset.hi, d = +b.dataset.d, now = +val(p, k, +b.dataset.now);
-    const next = Math.max(lo, Math.min(hi, Math.round((now + d) * 100) / 100));
+    // 网页后台能存比这里更大的数：往回点一格就是一格，不一下子跳到这里的上限
+    const to = Math.round((now + d) * 100) / 100, next = d > 0 ? Math.max(now, Math.min(hi, to)) : Math.min(now, Math.max(lo, to));
     if (next === now) return false;
     change(p, { [k]: next }, p === 'assistant' ? 900 : 500);
     return true;
@@ -1575,14 +1605,10 @@
         if (!stepOnce(findCur())) stopStepHold();
       }, 110);
     }, 400);
-    const up = () => {
-      stopStepHold();
-      window.removeEventListener('pointerup', up, true);
-      window.removeEventListener('pointercancel', up, true);
-    };
-    window.addEventListener('pointerup', up, true);
-    window.addEventListener('pointercancel', up, true);
   });
+  listen(window, 'pointerup', stopStepHold, true);
+  listen(window, 'pointercancel', stopStepHold, true);
+  listen(window, 'blur', stopStepHold);
   $('settingsPanel').addEventListener('click', e => {
     const t = elTarget(e);
     const b = t && t.closest && t.closest('[data-c]');
@@ -1594,8 +1620,8 @@
       if (!b.classList.contains('on')) change(p, { [k]: b.dataset.v });
       else if (p === 'assistant' && k === 'edge_voice') paint();
     } else if (c === 'thr-preset') {
-      const thr = Number(b.dataset.v);
-      change('assistant', { kws_threshold: thr }, 120);
+      const lv = wakeLevels().find(x => x.id === b.dataset.v);
+      if (lv) change('assistant', { ...lv.set }, 120);
     } else if (c === 'adv') {
       advOpen[b.dataset.v] = !advOpen[b.dataset.v];
       paint();
@@ -1659,7 +1685,7 @@
       blurSheetInput();
       clearCitySearch('extra');
       if (chosenId) {
-        const nextIds = Object.assign({}, curIds, { [chosen]: chosenId });
+        const nextIds = Object.assign({}, curIds, val('home', 'extra_city_ids', {}), { [chosen]: chosenId });
         change('home', { extra_cities: ex, extra_city_ids: nextIds });
       } else {
         change('home', { extra_cities: ex });
@@ -1813,6 +1839,7 @@
   // 重启：点两下
   const armed = new WeakMap();
   for (const b of document.querySelectorAll('#settingsPanel [data-act]')) b.addEventListener('click', async () => {
+    if (window.__tsOtaBusy) return toast('正在装更新，等它装完再重启', 'error');
     if (!(armed.get(b) > Date.now())) {
       armed.set(b, Date.now() + 5000); b.textContent = '确认重启'; b.classList.add('armed');
       return setTimeout(() => { if (!(armed.get(b) > Date.now())) { b.textContent = '重启'; b.classList.remove('armed'); } }, 5100);
@@ -1823,32 +1850,43 @@
     setTimeout(() => { b.disabled = false; }, 8000);
   });
 
-  /* ---- 全栏设置静默常驻预热 ---- */
-  let prewarmed = false;
-  async function prewarmAllSettings() {
-    if (prewarmed) return;
-    prewarmed = true;
-    loadPlugins(false);
-    loadOta(false);
-    const j = await api('/api/settings?part=all');
-    if (j && j.ok) {
-      take(j);
-      const now = Date.now();
-      for (const p of ['assistant', 'home', 'music', 'study', 'system']) {
-        if (p === 'assistant' && !D.voice) continue;
-        if (D[p] !== undefined && D[p] !== null) loadedAt[p] = now;
+  /* ---- 网页后台的二维码（「网络」页最下面；地址由 app.js 给，二维码程序用到了才读） ---- */
+  let qrUrl = null, qrWant = '', qrTag = null;
+  function drawAdminQr() {
+    if (qrUrl === qrWant) return;
+    const box = $('admCode');
+    box.hidden = true;
+    if (!qrWant) { qrUrl = ''; return; }
+    if (typeof window.qrcode !== 'function') {
+      if (!qrTag) {
+        qrTag = document.createElement('script');
+        qrTag.src = '/qrcode.js';
+        qrTag.onload = drawAdminQr;
+        qrTag.onerror = () => { qrTag.remove(); qrTag = null; };   // 只有地址也能用；下次打开再试
+        document.head.appendChild(qrTag);
       }
-      if ($('settings').classList.contains('on')) paint();
-    } else {
-      prewarmed = false;
+      return;
     }
+    try {
+      const q = window.qrcode(0, 'M');
+      q.addData(qrWant);
+      q.make();
+      box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+      box.hidden = false;
+      qrUrl = qrWant;
+    } catch (e) { qrUrl = null; }
   }
-  const setObsWarm = new MutationObserver(() => {
-    if ($('settings').classList.contains('on')) {
-      setObsWarm.disconnect();
-      prewarmAllSettings();
-    }
+  listen(window, 'ts-admin-url', e => { qrWant = String(e.detail || ''); drawAdminQr(); });
+
+  clean(() => {
+    settingsObserver.disconnect();
+    stopStepHold();
+    clearInterval(sysTimer);
+    clearTimeout(retryT);
+    clearTimeout(saveBadgeTimer);
+    clearTimeout(wkCustom.timer);
+    stopOtaPoll();
+    if (qrTag) { qrTag.onload = qrTag.onerror = null; qrTag.remove(); }
   });
-  setObsWarm.observe($('settings'), { attributes: true, attributeFilter: ['class'] });
-  setTimeout(prewarmAllSettings, 10000);
-})();
+  return () => Object.keys(pending).length > 0 || Object.values(inflight).some(Boolean);
+};

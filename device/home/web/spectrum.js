@@ -1,6 +1,13 @@
 /* 光谱 · ThinkSmart View. All movement is driven by the music output meter. */
-(() => {
+document.currentScript.mountHomePart = function (part) {
   'use strict';
+  part.cleanup(() => {
+    delete window.tsSpectrumGoHome;
+    delete window.tsSpectrumOnState;
+    delete window.tsSpectrumProgress;
+    delete window.tsSpectrumNeedsLyrics;
+    delete window.tsSpectrumHoldsSaver;
+  });
   const de = document.documentElement;
   const origin = location.hostname === 'localhost' ? 'http://localhost:8091' : 'http://127.0.0.1:8091';
   const prng = seed => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
@@ -307,6 +314,7 @@
     const canvas = one('.field');
     canvas.replaceWith(canvas.cloneNode(false));
     renderer.release?.();
+    canvas.width = canvas.height = 0;
     renderer = null;
   }
   function halo(canvas, mode) {
@@ -565,7 +573,7 @@
  <div class="sp-volume-pop" hidden></div>
 </div>`;
 
-  const pages = ['cpage', 'musePage', 'photoFramePage', 'wpage', 'tpage', 'toolPage', 'modal'];
+  const pages = ['cpage', 'musePage', 'photoFramePage', 'marketPage', 'wpage', 'tpage', 'toolPage', 'modal'];
   const shown = id => $(id)?.classList.contains('show');
   const present = () =>
     active &&
@@ -622,14 +630,14 @@
   const volumeNow = () => Math.max(0, Math.min(100, Math.round(st?.music?.volume ?? 0)));
   // Desktop controls stay in WebKit. A supporting kiosk places just the moving
   // strands in a click-through Wayland layer. Keep drawing until it acknowledges.
-  let epoch = 0,
-    nativeLive = false,
+  let nativeLive = false,
     lease = 0,
     retryAfter = 0,
     packet = null;
   // WebKit still owns the hit targets and accessibility tree. Only the pixels
   // change hands after the kiosk confirms both native surfaces are ready.
-  let readout = false,
+  let trouble = '',         // 2026-12-22 Claude r107：歌放不了时，歌词的位置写怎么办
+    readout = false,
     readoutBox = null,
     lastSecond = -1,
     lastDuration = 0,
@@ -672,8 +680,8 @@
     }
     const sec = liveMusicSec(),
       idx = lyricIdxAtSec(sec),
-      first = idx < 0 ? '正在播放' : String(homeLyrics[idx]?.[1] || ''),
-      next = idx < 0 ? '暂无同步歌词' : String(homeLyrics[idx + 1]?.[1] || '');
+      first = trouble || (idx < 0 ? '正在播放' : String(homeLyrics[idx]?.[1] || '')),
+      next = trouble ? '' : idx < 0 ? '暂无同步歌词' : String(homeLyrics[idx + 1]?.[1] || '');
     if (readout) {
       // The range reports whole elapsed seconds, the label rounds to nearest.
       const half = Math.floor(sec * 2);
@@ -716,7 +724,7 @@
     if (!packet) {
       packet = {
         ts: 'spectrumFrame',
-        seq: ++epoch,
+        seq: ++spectrumEpoch,
         mode,
         portrait: port,
         dark: !isLight(),
@@ -735,7 +743,7 @@
     );
     return nativeLive;
   }
-  window.addEventListener('message', e => {
+  part.on(window, 'message', e => {
     const data = e.data;
     if (
       !packet ||
@@ -798,6 +806,7 @@
     retry = 0;
     retryDelay = 1200;
     if (stream) {
+      stream.onmessage = stream.onerror = null;
       stream.close();
       stream = null;
     }
@@ -969,6 +978,7 @@
     });
     ribbon();
     update();
+    scheduleFit();
   }
   function ribbon() {
     readoutBox = null;
@@ -986,24 +996,37 @@
       return `<i style="height:${Math.round(6 + 45 * a * (0.15 + r() * 0.85))}px;--barh:${c[Math.min(Math.floor(y * 10), 4)]}"></i>`;
     }).join('');
   }
-  function fit(el, base, min) {
-    el.style.fontSize = base + 'px';
-    if (el.clientWidth && el.scrollWidth > el.clientWidth)
-      el.style.fontSize = Math.max(min, Math.floor((base * el.clientWidth) / el.scrollWidth)) + 'px';
+  // Measure the title and both lyric lines after all of this frame's writes.
+  // A separate layout per line blocks the next meter packet on the View.
+  let fitFrame = 0;
+  const fits = new Map();
+  function fitText() {
+    fitFrame = 0;
+    if (!active) return;
+    const sizes = [];
+    for (const [el, min] of fits) {
+      const w = el.clientWidth;
+      if (!w) continue;
+      const need = el.scrollWidth, base = +el.dataset.size;
+      if (need > w) sizes.push([el, Math.max(min, Math.floor(base * w / need))]);
+      fits.delete(el);
+    }
+    if (sizes.length) readoutBox = null;
+    for (const [el, px] of sizes) el.style.fontSize = px + 'px';
   }
   function lyric(el, text, base, min) {
-    if (
-      el.textContent !== text ||
-      el.dataset.size !== String(base) ||
-      el.dataset.tall !== String(port) ||
-      (el.dataset.fit === 'pending' && el.clientWidth)
-    ) {
+    if (el.textContent !== text || el.dataset.size !== String(base) || el.dataset.tall !== String(port)) {
       el.dataset.size = base;
       el.dataset.tall = port;
       setText(el, text);
-      fit(el, base, min);
-      el.dataset.fit = el.clientWidth ? 'ok' : 'pending';
+      el.style.fontSize = base + 'px';
+      if (!text) { fits.delete(el); return; }
+      fits.set(el, min);
+      scheduleFit();
     }
+  }
+  function scheduleFit() {
+    if (fits.size && !fitFrame) fitFrame = requestAnimationFrame(fitText);
   }
   function syncDuration() {
     const bar = one('.band input');
@@ -1064,18 +1087,21 @@
         lyric(b, text, i === 2 ? (port ? 44 : 55) : 33, i === 2 ? 28 : 22);
       });
     } else {
-      lyric(one('.l-word span'), idx < 0 ? (playing ? '正在播放' : '已暂停') : line(idx), port ? 33 : 32, 21);
-      lyric(one('.l-word small'), idx < 0 ? '暂无同步歌词' : line(idx + 1), port ? 25 : 26, 18);
+      const now = idx < 0 ? (playing ? '正在播放' : '已暂停') : line(idx);
+      const next = idx < 0 ? '暂无同步歌词' : line(idx + 1);
+      lyric(one('.l-word span'), trouble || now, port ? 33 : 32, 21);
+      lyric(one('.l-word small'), trouble ? '' : next, port ? 25 : 26, 18);
     }
   }
   function sync() {
     if (!active) return;
-    const on = present();
+    const on = present(), rootWasHidden = root.getAttribute('aria-hidden') === 'true';
     root.classList.toggle(
       'sp-covered',
       pages.some(id => id !== 'modal' && shown(id))
     );
     setAttr(root, 'aria-hidden', !on);
+    if (on && rootWasHidden) scheduleFit();
     if (!on) cancelDrag();
     if (!on && favMid && !favBusy) {
       favMid = '';
@@ -1092,12 +1118,13 @@
   function show(page) {
     cancelDrag();
     if (page === 'apps' && mode !== 'apps') group = '常用';
-    const resizeCal = page === 'calendar' || mode === 'calendar';
+    const resizeCal = page === 'calendar';
     mode = page;
     screen.dataset.mode = page;
     de.dataset.spPane = page;
     if (resizeCal) calLayout();
     update();
+    scheduleFit();
   }
   function paintVolume(v = volumeNow()) {
     if (v > 0) lastVolume = v;
@@ -1145,6 +1172,7 @@
     if (!cmd) return openMusic();
     post({ cmd: 'navigate', url: 'http://127.0.0.1:8091/', subCmd: cmd });
   }
+  const favorites = new Set();
   let favMid = '',
     favSeq = 0,
     favBusy = false;
@@ -1155,6 +1183,7 @@
     if (!mid) return;
     const abort = new AbortController(),
       deadline = setTimeout(() => abort.abort(), 12000);
+    favorites.add(abort);
     favBusy = change;
     try {
       const url = origin + '/api/music/fav';
@@ -1177,9 +1206,10 @@
       setAttr(b, 'aria-label', data.liked ? '取消收藏' : '收藏');
       if (change) toast(data.message || (data.liked ? '已收藏' : '已取消收藏'));
     } catch (e) {
-      if (change && seq === favSeq) toast(e.name === 'AbortError' ? '收藏超时' : e.message);
+      if (change && seq === favSeq) toast(e.name === 'AbortError' ? '收藏超时' : e.message, 'error');
     } finally {
       clearTimeout(deadline);
+      favorites.delete(abort);
       if (seq === favSeq) favBusy = false;
     }
   }
@@ -1265,8 +1295,9 @@
         slot.dataset.code = String(wx.icon);
         slot.innerHTML = wIcon(wx.icon);
       }
-      write('.tem b', (wx.temp ?? '--') + '°');
-      setAttr(by('weather'), 'aria-label', (wx.text || '天气') + ' ' + (wx.temp ?? '') + '°');
+      const stale = wxOld(lastWeatherBase.updated);
+      write('.tem b', stale ? '待更新' : (wx.temp ?? '--') + '°');
+      setAttr(by('weather'), 'aria-label', stale ? '天气待更新' : (wxCondition(lastWeatherBase) || '天气') + ' ' + (wx.temp ?? '') + '°');
     }
     all('[data-act=calendar]').forEach(b => hide(b, !pluginOn('calendar')));
     appGrid();
@@ -1293,7 +1324,8 @@
     }
     const src = labelSource(t, m),
       title = enabled ? (key ? $('mTitle').textContent : '选一首歌') : '音乐已关闭';
-    const artist = amb ? '自然声景' : t?.missing ? '存储设备已断开' : t?.artist || src;
+    const why = amb || !t ? [] : t.problem ? problemLines(t.problem) : t.missing ? ['U盘已拔出', '重新选择音乐'] : [];
+    const artist = amb ? '自然声景' : why[0] || t?.artist || src;
     const album = [t?.album, t?.quality].filter(Boolean).join('　');
     write('.sp-source', src);
     write('.artist span', artist);
@@ -1308,18 +1340,19 @@
     write('.sp-mini b', title);
     write('.sp-mini span', artist);
     playing = !!(amb || (t && !t.missing && m.playing));
+    trouble = !why.length ? '' : playing ? '正在自己再试' : why[1];
     seekable = !!(mBase && mBase.d > 0 && Number.isFinite(mBase.d) && t && !t.is_live && !t.missing && !amb);
     if (!seekable && drag) cancelDrag();
     hide(one('.trackline'), !seekable);
-    if (!mBase || !t || amb || t.is_live || t.missing) {
+    if (!mBase || !t || amb || t.is_live || trouble) {
       lyric(
         one('.l-word span'),
         !enabled
           ? '打开设备设置'
           : amb
             ? '正在播放环境声'
-            : t?.missing
-              ? '重新选择音乐'
+            : trouble
+              ? trouble
               : t?.is_live
                 ? '电台直播'
                 : '打开音乐库',
@@ -1328,7 +1361,7 @@
       );
       lyric(
         one('.l-word small'),
-        !enabled ? '管理音乐插件' : amb ? '轻点调整混音' : t?.is_live ? t.desc || '切换电台' : '',
+        !enabled ? '管理音乐插件' : amb ? '轻点调整混音' : t?.is_live && !trouble ? t.desc || '切换电台' : '',
         port ? 25 : 26,
         18
       );
@@ -1561,7 +1594,7 @@
     }
   }
   function build() {
-    root = document.createElement('div');
+    root = part.own(document.createElement('div'));
     root.id = 'tsSpectrum';
     root.setAttribute('aria-label', '光谱');
     root.innerHTML = markup();
@@ -1577,19 +1610,19 @@
       if (active && present()) update();
       else sync();
     });
+    part.cleanup(() => observer.disconnect());
     for (const el of [document.body, ...pages.map($)])
       if (el) observer.observe(el, { attributes: true, attributeFilter: ['class'] });
-    document.addEventListener('visibilitychange', sync);
-    document.addEventListener('keydown', e => {
+    part.on(document, 'visibilitychange', sync);
+    part.on(document, 'keydown', e => {
       if (active && mode !== 'home' && present() && e.key === 'Escape') show('home');
     });
-    window.addEventListener('resize', layout);
-    window.addEventListener('pagehide', closeMeter);
-    window.addEventListener('pageshow', sync);
-    if (less.addEventListener) less.addEventListener('change', sync);
+    part.on(window, 'resize', layout);
+    part.on(window, 'pagehide', closeMeter);
+    part.on(window, 'pageshow', sync);
+    if (less.addEventListener) part.on(less, 'change', sync);
   }
-  function activate() {
-    const enabled = de.dataset.homeTheme === 'spectrum';
+  function activate(enabled = de.dataset.homeTheme === 'spectrum') {
     if (active === enabled) return;
     if (enabled) {
       if (!root) build();
@@ -1600,7 +1633,9 @@
     } else {
       active = false;
       delete de.dataset.spPane;
-      if (mode === 'calendar') calLayout();
+      cancelAnimationFrame(fitFrame);
+      fitFrame = 0;
+      fits.clear();
       clearInterval(timer);
       timer = 0;
       closeMeter();
@@ -1608,6 +1643,8 @@
       draw = null;
       releaseBrush();
       favSeq++;
+      for (const ctl of favorites) ctl.abort();
+      favorites.clear();
       favMid = '';
       songKey = '';
       resetMotion();
@@ -1623,9 +1660,9 @@
   window.tsSpectrumProgress = progress;
   window.tsSpectrumNeedsLyrics = needsLyrics;
   window.tsSpectrumHoldsSaver = () => present() && hasField();
-  new MutationObserver(() => {
-    activate();
-    update();
-  }).observe(de, { attributes: true, attributeFilter: ['data-home-theme', 'data-theme'] });
-  activate();
-})();
+  const themeObserver = new MutationObserver(() => update());
+  themeObserver.observe(de, { attributes: true, attributeFilter: ['data-theme'] });
+  part.cleanup(() => themeObserver.disconnect());
+  try { activate(); }
+  finally { part.cleanup(() => activate(false)); }
+};

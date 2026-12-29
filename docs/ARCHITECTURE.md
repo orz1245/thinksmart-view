@@ -66,6 +66,7 @@ flowchart LR
   - 运行位置 `/usr/local/bin/thinksmart-study.py`，端口 `:8094`
 - [`device/kiosk/`](../device/kiosk/)、[`device/system/`](../device/system/)：全屏界面、屏幕键盘、熄屏、调光、投屏、网络、插件、更新和备份工具
   - 运行位置 `/usr/local/bin/` 和 `/usr/local/sbin/`
+  - 常驻的 Python 服务都由 `thinksmart_run.py` 启动：不把整个程序的语法树留在内存里，编译结果对得上源文件才复用，占内存少、启动快。新加服务时，照现有单元文件写 `ExecStartPre` 和 `ExecStart` 两行
 - [`device/configs/etc/musegadget/`](../device/configs/etc/musegadget/)：Muse 能调用的命令（`commands.d/`）和给 Muse 看的设备说明
   - 装到 `/etc/musegadget/`；Muse SDK 装在 `/opt/musegadget/venv`，由 `musegadget.service` 运行
 - [`device/hardware/`](../device/hardware/)：按机型覆盖的硬件配置（音频、触摸、显示），见[说明](../device/hardware/README.md)
@@ -79,11 +80,13 @@ flowchart LR
 ### 语音
 
 - 唤醒用 Sherpa-ONNX 的 `kws-zh` 模型，识别也在本机完成。内置 6,764 个常用简体汉字的带调拼音，自定义唤醒词不用训练，添加后立刻生效
+- 「你好小智」「你好缪斯」叫到以后，本机的识别模型先再听一遍才应答，全程不联网：先看这个词，不像再看最后 2.4 秒，两个词以听到的字为准。灵敏度的三档（防误醒、默认、高灵敏）各是一整套数值，只写在 `thinksmart_wakeword.py` 的 `WAKE_LEVELS` 里，屏幕设置、管理后台和语音程序共用
 - 添加唤醒词时会拦下单字、同音连读和日常口语，避免误唤醒；「试喊检测」持续 18 秒，和正常对话完全隔离
 - 回声消除用原生 WebRTC AEC；声音以 64 kbps Opus 传输，朗读边合成边播放
 - 控制屏幕、音乐、闹钟、相框等靠一组 `self.*` 工具，比如 `self.screen.*`、`self.music.*`、`self.alarm.*`
 - 时间、农历、天气、闹钟、音量、设备状态这类短句由本机直接回答，不经过大模型，也不写进对话记录；说得复杂或者问别的城市，才会交给大模型
 - 听歌时被唤醒，音量会先柔和地降下来
+- 录音和放音各走一条声音通道。通道偶尔会漏接一次系统的叫醒而停住，语音程序自己盯着：晚 0.3 秒左右就补发叫醒，3 秒没动静只重开停掉的那条，都不行才重启
 
 ### 无线麦
 
@@ -100,7 +103,8 @@ flowchart LR
 
 ### 屏幕和屏保
 
-- 「纯黑」屏保直接把背光驱动（WLED）调到 0，不是显示黑色画面
+- 设备端和网页后台共用 `thinksmart_display.py` 校验屏保、自动息屏两套设置。`idle-blanker.py` 按本地时间分别判断时段，用单调时钟计算距上次操作的时间。进入屏保不会重新计时，息屏优先。
+- 「纯黑」屏保显示黑色画面。自动息屏将背光驱动（WLED）设为 0。只有因指定时段自动息屏的设备才可在时段结束时自动亮屏。
 - 点一下退出屏保时，有一层透明的保护挡住触摸；`tapguard.js` 还会拦掉浏览器多发的一次点击
 - 专注、扫码、讲题时不会进入屏保
 - 整个界面的字号不小于 15 px，深浅色都保持清楚的对比度
@@ -144,6 +148,13 @@ python tools/sync_device.py --host root@<设备IP> --diff
 
 # 备份后同步有变化的文件，再自动检查
 python tools/sync_device.py --host root@<设备IP> --apply --verify
+```
+
+10 寸屏的存储芯片只有 4 GB，空间不够时清掉用不到的系统部件（怎么分步做、怎么还原，写在这个文件的开头）：
+
+```bash
+# 只列出每一步能腾出多少，不改动
+python tools/slim_device.py --host root@<设备IP>
 ```
 
 在设备上导出备份：

@@ -59,7 +59,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         t = self.tmp
         for d in ('state', 'ui', 'local', 'hub', 'usb', 'mihomo-ui/_nuxt',
                   'xz-hub/data', 'xz-hub/models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17',
-                  'home-state', 'study-state', 'tutor-state', 'mon-state', 'mon-share', 'update-state', 'client-sounds'):
+                  'home-state', 'study-state', 'tutor-state', 'mon-state', 'update-state', 'client-sounds'):
             (t / d).mkdir(parents=True)
         shutil.copy(ADMIN_HTML, t / 'ui' / 'index.html')
         (t / 'mihomo.yaml').write_text('mixed-port: 7890\nexternal-controller: 0.0.0.0:9090\nsecret: "s3cret-key"\n')
@@ -73,12 +73,11 @@ class Base(unittest.IsolatedAsyncioTestCase):
             'Intent:\n  function_call:\n    type: function_call\n    functions:\n      - get_weather\n      - play_music\n      - web_search\n',
             encoding='utf-8',
         )
-        (t / 'mon-share/servers.json').write_text('[{"id":1,"name":"HK-1"},{"id":2,"name":"US-1"}]', encoding='utf-8')
         self._saved = {k: getattr(A, k) for k in (
             'STATE_DIR', 'UI_DIR', 'MUSIC_LOCAL', 'MUSIC_HUB', 'MUSIC_USB', 'USB_ASSUME_MOUNTED',
             'MIHOMO_API', 'MIHOMO_CFG', 'MIHOMO_UI', 'QQ_API', 'RESERVE_SYSTEM',
             'HUB_DIR', 'HUB_API', 'HOME_STATE', 'HOME_API', 'STUDY_STATE', 'STUDY_API',
-            'TUTOR_STATE', 'TUTOR_API', 'MONITOR_STATE', 'MONITOR_SHARE',
+            'TUTOR_STATE', 'TUTOR_API', 'MONITOR_STATE',
             'MONITOR_API', 'CLIENT_API', 'INTERCOM_API', 'CLIENT_CFG', 'UPDATE_STATE',
             'METASO_TEST_URL', 'AMAP_TEST_URL', 'SILICONFLOW_TTS_URL', 'NEWSNOW_API_URL',
             'OPEN_METEO_GEO_URL', 'OPEN_METEO_FORECAST_URL', 'QWEATHER_PROTO',
@@ -102,7 +101,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         A.HOME_STATE, A.HOME_API = t / 'home-state', 'http://127.0.0.1:9'
         A.STUDY_STATE, A.STUDY_API = t / 'study-state', 'http://127.0.0.1:9'
         A.TUTOR_STATE, A.TUTOR_API = t / 'tutor-state', 'http://127.0.0.1:9'
-        A.MONITOR_STATE, A.MONITOR_SHARE = t / 'mon-state', t / 'mon-share'
+        A.MONITOR_STATE = t / 'mon-state'
         A.MONITOR_API, A.CLIENT_API, A.INTERCOM_API = 'http://127.0.0.1:9', 'http://127.0.0.1:9', 'http://127.0.0.1:9'
         A.CLIENT_CFG = t / 'client-cfg' / 'config.json'
         A.UPDATE_STATE = t / 'update-state'
@@ -1240,10 +1239,11 @@ class SettingsConsoleTests(Base):
         stale_pcm.write_bytes(b'\x00' * 320)
 
         # 模拟真实 thinksmart-home.py (:8095/api/home/weather/invalidate)
-        home_hits = []
+        home_hits, changes = [], []
         home_app = web.Application()
         async def home_weather_ep(req):
             home_hits.append(req.rel_url.path_qs)
+            changes.append(req.headers.get('X-TS-Weather-Change'))
             return web.json_response({'ok': True})
         home_app.router.add_post('/api/home/weather/invalidate', home_weather_ep)
         A.HOME_API = await self.fake(home_app)
@@ -1368,6 +1368,32 @@ class SettingsConsoleTests(Base):
         self.assertIn('/api/home/weather/invalidate', home_hits)
         for raw_sec in ('qw_secret_key_123456', 'ws-secret-0001', 'mk-secret-0002', 'amap-secret-0003'):
             self.assertNotIn(raw_sec, json.dumps(ja))
+
+        # Unrelated or identical API updates should not clear the weather
+        # account or geo cache. Explicit city IDs survive changing providers.
+        weather_path = A.HOME_STATE / 'config.json'
+        wx_saved = json.loads(weather_path.read_text())
+        wx_saved['city_ids'] = {'杭州': '101210101', '上海': 'OM1796236'}
+        weather_path.write_text(json.dumps(wx_saved), encoding='utf-8')
+        invalidations = len(home_hits)
+        for patch in ({'tool_call_timeout': 45}, {'qweather': {'city': '杭州'}},
+                      {'qweather': {'api_host': 'nn3p3y773n.re.qweatherapi.com', 'city': '杭州', 'extra_cities': ['上海', '三亚']}}):
+            no_change = await self.client.post('/admin/api/settings/apis', json=patch, headers=self.hdr())
+            self.assertEqual(no_change.status, 200)
+            state = (await no_change.json())['apis']['qweather']
+            self.assertEqual((state['city'], state['api_host']), ('杭州', 'nn3p3y773n.re.qweatherapi.com'))
+            self.assertEqual(json.loads(weather_path.read_text()), wx_saved)
+            self.assertEqual(len(home_hits), invalidations)
+        for new_host in ('', 'nn3p3y773n.re.qweatherapi.com'):
+            swap = await self.client.post('/admin/api/settings/apis', json={'qweather': {'api_host': new_host}}, headers=self.hdr())
+            self.assertEqual(swap.status, 200)
+            self.assertEqual(json.loads(weather_path.read_text())['city_ids'], wx_saved['city_ids'])
+        self.assertEqual(len(home_hits), invalidations + 2)
+        update = await self.client.post('/admin/api/settings/apis', json={
+            'qweather': {'extra_cities': ['上海', '北京']}}, headers=self.hdr())
+        self.assertEqual(update.status, 200)
+        self.assertEqual(changes[-3:], ['credentials', 'credentials', 'cities'])
+        self.assertEqual(json.loads(weather_path.read_text())['city_ids'], wx_saved['city_ids'])
 
         # 非法新闻源拦截 + 一键清除已存秘塔密钥 + 清空已读新闻去重记录
         ra_bad_nw = await self.client.post('/admin/api/settings/apis', json={
@@ -1660,10 +1686,10 @@ class SettingsConsoleTests(Base):
             'choices': [{'message': {'content': '', 'reasoning_content': 'OK'}}]
         }))
         up.router.add_get('/geo/v2/city/lookup', lambda _r: web.json_response({
-            'code': '200', 'location': [{'id': '101210101', 'name': '杭州'}]
+            'code': '200', 'location': [{'id': '101210101', 'name': '杭州', 'lat': '30.25', 'lon': '120.16'}]
         }))
-        up.router.add_get('/v7/weather/now', lambda _r: web.json_response({
-            'code': '200', 'now': {'text': '晴', 'temp': '16', 'humidity': '30'}
+        up.router.add_get('/weather/v1/current/30.25/120.16', lambda _r: web.json_response({
+            'temperature': {'value': 16}, 'condition': {'text': '晴'}, 'humidity': 0.3
         }))
         up.router.add_post('/anthropic/v1/messages', lambda _r: web.json_response({
             'content': [
@@ -1678,6 +1704,13 @@ class SettingsConsoleTests(Base):
         up.router.add_get('/api/v1/service', lambda _r: web.json_response({
             'success': True, 'data': {'services': {'1': {'name': '联通'}, '2': {'name': '电信'}, '3': {'name': '移动'}}},
         }))
+        async def nz_live(req):
+            ws = web.WebSocketResponse()
+            await ws.prepare(req)
+            await ws.send_json({'now': 1, 'servers': [{'id': 1}, {'id': 2}]})
+            await ws.receive()
+            return ws
+        up.router.add_get('/api/v1/ws/server', nz_live)
         up.router.add_get('/api/', lambda req: (
             web.json_response({'message': 'API running.'})
             if req.headers.get('Authorization') == 'Bearer ha-ok'
@@ -1789,7 +1822,7 @@ class SettingsConsoleTests(Base):
         self.assertIn('A股三大指数', (await r_nw.json())['message'])
         r_nz = await self.client.post('/admin/api/settings/test', json={'kind': 'nezha', 'nezha_host': base, 'nezha_proxy': ''}, headers=self.hdr())
         self.assertEqual(r_nz.status, 200, await r_nz.text())
-        self.assertIn('3 个', (await r_nz.json())['message'])
+        self.assertIn('2 台服务器、3 个监控项', (await r_nz.json())['message'])
 
         # 4) ASR (SherpaXASR local, MacASR real multipart WAV POST, Doubao credentials) + Study Vision HMAC seal verification
         for n in ('model.int8.onnx', 'tokens.txt'):                 # 光有文件夹不算装好
@@ -2315,7 +2348,7 @@ class SettingsConsoleTests(Base):
         # 1) HTML DOM & bug-fix markers check
         html = await (await self.client.get('/admin/')).text()
         for dom_id in (
-            'ttsEdgeVolume', 'sessEndPromptAi',
+            'ttsEdgeVolume', 'sessSysErrReply',      # r106：告别语那三项从页面上去掉了（这块屏上走不到），接口照旧
             'studyShutterWarn', 'devShutterWarnNote', 'devDeskTimerBar', 'btnStopDeskTimer',
             'btnAbortVoice', 'clashFull', 'fb-clash',
         ):
@@ -2624,6 +2657,30 @@ class SettingsConsoleTests(Base):
             vw_msg = (await r_vw.json())['message']
             self.assertIn('杭州（浙江）', vw_msg)
             self.assertIn('14.5°C', vw_msg)
+
+            # Updated Home tests the chain without using the user's QWeather
+            # credentials or treating cached/model data as a live observation.
+            home_weather = web.Application()
+            async def public_probe(req):
+                self.assertEqual(req.headers.get('X-TS-Internal'), '1')
+                self.assertNotIn('Authorization', req.headers)
+                self.assertEqual(await req.json(), {'city': '嘉兴'})
+                return web.json_response({'ok': True, 'source': 'met_no', 'city': '嘉兴', 'cached': True,
+                                          'text': '晴', 'temp': '3.2', 'humidity': ''})
+            home_weather.router.add_post('/api/home/weather/free-test', public_probe)
+            old_home = A.HOME_API
+            try:
+                A.HOME_API = await self.fake(home_weather)
+                r = await self.client.post('/admin/api/settings/test', json={
+                    'kind': 'voice_weather', 'city': '嘉兴',
+                }, headers=self.hdr())
+                self.assertEqual(r.status, 200, await r.text())
+                msg = (await r.json())['message']
+                self.assertIn('MET Norway · 缓存', msg)
+                self.assertIn('嘉兴 晴 3.2°C', msg)
+                self.assertNotIn('湿度', msg)
+            finally:
+                A.HOME_API = old_home
 
         finally:
             A._PROTECTED_LOOPBACK_PORTS = saved_prot

@@ -3,7 +3,7 @@
 ThinkSmart View Unified AirPlay (Audio + High-FPS Screen Mirroring + Auto-Rotate) Supervisor.
 - Runs custom-built UxPlay 1.74 ("ThinkSmart") with zero per-packet debug overhead,
   2 MB TCP SO_RCVBUF, 4-core multi-threaded avdec_h264 (slice+frame, output-corrupt=false),
-  ARM64 NEON 8x8 I420 90r/90l accelerator + smart black-bar auto-crop (libuxplay_autorotate.so),
+  ARM64 NEON 8x8 I420 90r/90l accelerator + automatic rotation (libuxplay_autorotate.so),
   and Adreno 506 GPU hardware wp_viewporter scaling via waylandsink with VSync clock pacing.
 - Uses a deterministic MAC derived from /etc/machine-id so AirPlay deviceid remains permanent
   across reboots and NetworkManager Wi-Fi MAC randomization.
@@ -16,6 +16,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import selectors
 import signal
 import socket
 import stat
@@ -25,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from thinksmart_display import als_lux, hint_brightness, panel_backlight
 
 MY_UID = os.getuid()
 RUNTIME_DIR = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{MY_UID}")
@@ -240,6 +243,7 @@ def set_screen_hold(hold: bool, require_mirror: bool = False) -> None:
                     pass
             data["seq"] = time.time_ns()
             data["hold"] = bool(hold)
+            data["why"] = "airplay"
             idle_val = data.get("idle")
             if not hold and type(idle_val) is int and idle_val > 0:
                 data["after"] = idle_val
@@ -298,8 +302,8 @@ def set_screen_hold(hold: bool, require_mirror: bool = False) -> None:
                                     mode_d = m
                             except Exception:
                                 pass
-                            b = data.get("brightness")
-                            valid_b = type(b) in (int, float) and math.isfinite(b) and 0 <= b <= 100
+                            b = hint_brightness(data)
+                            valid_b = b is not None
                             anchor = mode_d.get("anchor")
                             anchor_b = b if valid_b else 100
                             is_auto = mode_d.get("auto") is True and type(anchor) in (int, float) and math.isfinite(anchor) and anchor == anchor_b
@@ -307,17 +311,8 @@ def set_screen_hold(hold: bool, require_mirror: bool = False) -> None:
                             if is_auto and mode_d and Path("/var/lib/thinksmart-monitor/display.json").is_file():
                                 try:
                                     als_d = json.loads(_read_regular_file(RUNTIME_DIR / "thinksmart-als.json", 4096))
-                                    lux_v = als_d.get("lux") if isinstance(als_d, dict) else None
-                                    at_v = als_d.get("at") if isinstance(als_d, dict) else None
-                                    if (
-                                        type(lux_v) in (int, float)
-                                        and math.isfinite(lux_v)
-                                        and type(at_v) in (int, float)
-                                        and math.isfinite(at_v)
-                                        and 0.0 <= float(lux_v) <= 2000.0
-                                        and -2.0 <= time.time() - float(at_v) <= 15.0
-                                    ):
-                                        lux = max(0.0, float(lux_v))
+                                    lux = als_lux(als_d, wake=True)
+                                    if lux is not None:
                                         curve = ((0.1, 0), (0.35, 25), (1.0, 45), (4.0, 70), (15.0, 100))
                                         pct = float(curve[-1][1])
                                         if lux <= curve[0][0]:
@@ -328,11 +323,11 @@ def set_screen_hold(hold: bool, require_mirror: bool = False) -> None:
                                                     t = (math.log10(lux) - math.log10(x0[0])) / (math.log10(x1[0]) - math.log10(x0[0]))
                                                     pct = x0[1] + (x1[1] - x0[1]) * t
                                                     break
-                                        target_bl = 1400 + round((4095 - 1400) * max(0.0, min(100.0, pct)) / 100.0)
+                                        target_bl = panel_backlight(pct)
                                 except Exception:
                                     pass
                             if not is_auto and valid_b:
-                                target_bl = 1400 + round((4095 - 1400) * max(0, min(100, b)) / 100)
+                                target_bl = panel_backlight(b)
                             if target_bl is None:
                                 target_bl = 1600 if is_auto else 2000
                                 for ub_path in (RUNTIME_DIR / "user_brightness", Path("/tmp/user_brightness")):
@@ -683,6 +678,7 @@ def start_wayland_watchdog(get_proc, interval: float = 5.0, stop_event: threadin
 
 CLIENT_CFG_PATH = "/home/ubuntu/.config/thinksmart-client/config.json"
 HARDWARE_CONF_PATH = "/etc/thinksmart-hardware.json"
+COMPATIBLE_PATH = Path("/proc/device-tree/compatible")
 
 
 def get_airplay_name() -> str:
@@ -741,29 +737,66 @@ def h265_mode() -> bool:
     forced = _read_client_cfg().get("airplay_h265")
     if isinstance(forced, bool):
         return forced
+    return _read_state().get("h265") is True
+
+
+def _read_state() -> dict:
     try:
         with open(AIRPLAY_STATE_PATH, "r", encoding="utf-8") as fh:
             st = json.load(fh)
-        return isinstance(st, dict) and st.get("h265") is True
+        return st if isinstance(st, dict) else {}
     except Exception:
-        return False
+        return {}
 
 
-def remember_h265() -> bool:
+def _save_state(**changes: object) -> bool:
     try:
         AIRPLAY_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = AIRPLAY_STATE_PATH.with_name(AIRPLAY_STATE_PATH.name + ".tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"h265": True, "since": int(time.time())}, fh)
+            json.dump({**_read_state(), **changes}, fh)
         os.replace(tmp, AIRPLAY_STATE_PATH)
         return True
     except Exception as exc:
-        log(f"could not save the H.265 switch: {exc}")
+        log(f"could not save the AirPlay state: {exc}")
         return False
+
+
+def remember_h265() -> bool:
+    return _save_state(h265=True, since=int(time.time()))
 
 
 def needs_h265(line: str) -> bool:
     return any(h in line for h in H265_HINTS)
+
+
+# 单入口按当前会话的机型协商尺寸。无兼容组件时，沿用原来的分入口策略。
+# 只有不支持独立高清入口的设备才根据上次连接的机型切换尺寸。
+PHONE_SIZE, MAC_SIZE = "1280x1280@60", "1280x800@60"
+_SENDER_RE = re.compile(r"connection request from .*\(([^()]*)\) with deviceID")
+
+
+def sender_is_mac(line: str) -> bool | None:
+    """True for a Mac, False for an iPhone or iPad, None for any other line or device."""
+    m = _SENDER_RE.search(line)
+    if not m:
+        return None
+    if "Mac" in m.group(1):          # MacBookPro18,3 · Mac16,13 · iMac21,1 · Macmini9,1 · VirtualMac2,1
+        return True
+    return False if m.group(1).startswith(("iPhone", "iPad", "iPod")) else None
+
+
+def ask_to_connect_again() -> None:
+    """A line on the screen: the Mac was just cut off on purpose."""
+    def _worker() -> None:
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8090/api/airplay", data=b'{"reconnect":true}',
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with _NO_PROXY_OPENER.open(req, timeout=2) as r:
+                r.read(64)
+        except Exception:
+            pass
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 # 2026-12-19 Claude：/usr/local/bin/uxplay（1.74）缺失时会退回 apt 装的 /usr/bin/uxplay 1.68，
@@ -819,12 +852,59 @@ def drop_unsupported_options(cmd: list[str], supported: frozenset[str] | None) -
     return out
 
 
-def build_cmd(h265: bool = False) -> list[str]:
+def mac_hd_hardware() -> bool:
+    """Accept the two 1280x800 View profiles, including stock M8s without an overlay."""
+    try:
+        hardware = json.loads(_read_regular_file(Path(HARDWARE_CONF_PATH)))
+    except FileNotFoundError:
+        # The stock M8 has no /etc/thinksmart-hardware.json. Do not treat every
+        # missing hardware descriptor as a View or override a malformed profile.
+        return "lenovo,cd-18781y" in _read_regular_file(COMPATIBLE_PATH).split("\0")
+    return isinstance(hardware, dict) and hardware.get("model") in ("sd-x501f", "cd-18781y")
+
+
+def mac_hd_supported() -> bool:
+    """Expose the wide receiver based on local capabilities, regardless of sender."""
+    try:
+        if not mac_hd_hardware():
+            return False
+    except (OSError, ValueError):
+        return False
+    required = {"-m", "-fps", "-s"}
+    return required.issubset(uxplay_supported_options(UXPLAY_BIN) or ())
+
+
+def build_cmd(h265: bool = False, for_mac: bool = False, *, mac_hd: bool = False) -> list[str]:
     mac = get_deterministic_mac()
     name = get_airplay_name()
-    # H.265 只能软解：单 slice 的流按 slice 分线程等于单线程，竖屏 592x1280 实测约 18 帧/秒；
-    # 按帧分 4 线程约 50 帧/秒，代价是多 2～3 帧延迟。只在 H.265 模式这样配，平时 H.264 保持原来的低延迟。
-    threads = "thread-type=frame max-threads=4" if h265 else "thread-type=slice max-threads=4"
+    convert = ""
+    sink = "waylandsink fullscreen=true"
+    parser = "h264parse config-interval=-1"
+    offset_ns = 40_000_000
+    fps = 60 if mac_hd else 30
+    if mac_hd:
+        # UxPlay negotiates size and frame rate before the wrapper knows the model.
+        # A separate device ID keeps the phone's first connection at its normal size.
+        mac = f"{int(mac[:2], 16) ^ 0x80:02x}" + mac[2:]
+        name = name.encode("utf-8")[:40].decode("utf-8", "ignore").rstrip() + " Mac HD"
+        for_mac, h265 = True, False
+        # With this Mac's H.264 stream slice workers leave one core saturated.
+        # Supply the negotiated rate for libav's latency calculation only. Keep
+        # the sender's timestamps, including pauses and variable frame intervals.
+        frame_threads = 2
+        threads = f"thread-type=frame max-threads={frame_threads}"
+        parser += f" ! capssetter join=true replace=false caps=video/x-h264,framerate={fps}/1"
+        # avdec_h264 reports one frame per worker to the live pipeline.
+        # Account for that inside the existing 40 ms video offset.
+        offset_ns -= frame_threads * 1_000_000_000 // fps
+        # Convert after rotation. Passing full-range YUV directly to this panel's
+        # Wayland path clips the first and last steps of the Mac's grayscale ramp.
+        convert = " ! videoconvert n-threads=3 dither=none ! video/x-raw,format=BGRx,colorimetry=sRGB"
+        # The kiosk shell already fills the screen. Forcing it before window creation fails.
+        sink = "waylandsink"
+    else:
+        # 普通入口保持原策略。H.265 单切片视频用四线程按帧解码，H.264 优先低延迟。
+        threads = "thread-type=frame max-threads=4" if h265 else "thread-type=slice max-threads=4"
     cmd = [
         "/usr/bin/stdbuf", "-oL", "-eL",
         UXPLAY_BIN,
@@ -832,24 +912,26 @@ def build_cmd(h265: bool = False) -> list[str]:
         "-nh",
         "-m", mac,
         "-srgb", "no",
-        "-s", "1280x1280@60",
-        "-fps", "30",
+        "-s", MAC_SIZE if for_mac else PHONE_SIZE,
+        "-fps", str(fps),
         "-vsync", "40",
-        "-vp", "h264parse config-interval=-1",
+        "-vp", parser,
         "-vd", f"avdec_h264 {threads} output-corrupt=false discard-corrupted-frames=true qos=false",
         "-vc", (
+            # At 60 fps even 80 ms of A/V scheduling needs five slots. Leaking here
+            # discards frames while the sink is still waiting for their presentation time.
             "queue max-size-buffers=6 max-size-bytes=0 max-size-time=0 ! "
             "videoflip name=autoflip ! "
             "videocrop name=autocrop ! "
             # Keep autocrop active, but rename off "autopar" so libuxplay_autorotate.so
             # leaves pixel-aspect-ratio at 1/1 instead of squishing landscape into 16:10.
             "capssetter name=fixpar join=true replace=false "
-            "caps=video/x-raw,pixel-aspect-ratio=1/1"
+            "caps=video/x-raw,pixel-aspect-ratio=1/1" + convert
         ),
-        "-vs", "waylandsink fullscreen=true ts-offset=40000000 max-lateness=-1 qos=false enable-last-sample=false",
+        "-vs", f"{sink} ts-offset={offset_ns} max-lateness=-1 qos=false enable-last-sample=false",
         "-as", "pulsesink",
         "-taper",
-        "-nohold",
+        *([] if mac_hd else ["-nohold"]),
         "-nofreeze",
         "-reset", "9",
     ]
@@ -893,6 +975,180 @@ def stop_proc(proc: subprocess.Popen) -> None:
                 pass
 
 
+def _audio_start(line: str) -> bool:
+    return "raop_rtp starting audio" in line or "Begin streaming to GStreamer audio pipeline" in line
+
+
+def _mirror_start(line: str) -> bool:
+    return "raop_rtp_mirror starting mirroring" in line or "Begin streaming to GStreamer video pipeline" in line
+
+
+def _session_end(line: str) -> bool:
+    return any(s in line for s in ("ntp timeout", "Resetting", "Open connections: 0", "lost connection with client"))
+
+
+def _audio_end(line: str) -> bool:
+    return (_session_end(line) or "End streaming to GStreamer audio pipeline" in line
+            or ("raop_rtp_audio" in line and any(s in line for s in ("exiting", "stopped", "closed"))))
+
+
+def _peer_closed_video(line: str) -> bool:
+    return ("raop_rtp_mirror tcp socket was closed by client" in line
+            or "raop_rtp_mirror tcp socket is closed by client" in line)
+
+
+def _mirror_end(line: str) -> bool:
+    return _session_end(line) or any(s in line for s in (
+        "raop_rtp_mirror tcp socket was closed", "raop_rtp_mirror tcp socket is closed",
+        "raop_rtp_mirror exiting TCP thread", "raop_rtp_mirror->running is no longer true",
+        "End streaming to GStreamer video pipeline", "xdg_wm_base", "Error communicating with wayland",
+    ))
+
+
+def receiver_lines(primary, env, mac_hd, primary_busy, enter_video, exit_video):
+    """Feed the ordinary receiver unchanged and manage the second listener on supported panels.
+
+    One event loop owns both pipes and all media flags. A normal stream always takes
+    precedence. Closing the primary (including from the watchdog) also closes its peer.
+    """
+    if not mac_hd:
+        yield from primary.stdout
+        return
+    hd_cmd = build_cmd(mac_hd=True)
+    hd = None
+    video = audio = False
+    retry_at = 0.0
+    pending = {primary: b""}
+    with selectors.DefaultSelector() as mux:
+        mux.register(primary.stdout, selectors.EVENT_READ, primary)
+
+        def retire(delay=0.2):
+            nonlocal hd, video, audio, retry_at
+            if hd is not None:
+                mux.unregister(hd.stdout)
+                pending.pop(hd, None)
+                stop_proc(hd)
+                hd = None
+            if audio:
+                set_audio_active(False)
+            if video:
+                exit_video()
+            video = audio = False
+            retry_at = time.monotonic() + delay
+
+        try:
+            while primary.poll() is None:
+                timeout = 1.0 if hd is None and not primary_busy() else None
+                if hd is None and not primary_busy() and not INTERCOM_FLAG_PATH.exists():
+                    timeout = max(0, retry_at - time.monotonic())
+                    if not timeout:
+                        try:
+                            hd = subprocess.Popen(hd_cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+                            mux.register(hd.stdout, selectors.EVENT_READ, hd)
+                            pending[hd] = b""
+                            boost_process_priority(hd.pid)
+                            timeout = None
+                        except OSError as exc:
+                            log(f"Mac HD unavailable ({exc.errno}), keeping standard AirPlay")
+                            if hd is not None:
+                                stop_proc(hd)
+                                hd = None
+                            retry_at = time.monotonic() + 30
+                            timeout = 30
+                for key, _ in mux.select(timeout):
+                    source = key.data
+                    if source not in pending:
+                        continue
+                    data = os.read(key.fd, 65536)
+                    if not data:
+                        if source is primary:
+                            return
+                        log("Mac HD listener exited, keeping standard AirPlay")
+                        retire(15)
+                        continue
+                    parts = (pending[source] + data).split(b"\n")
+                    pending[source] = parts.pop()[-65536:]
+                    for part in parts:
+                        line = part.decode("utf-8", "replace").rstrip()
+                        if source is primary:
+                            if hd is not None and (_audio_start(line) or _mirror_start(line)):
+                                retire()
+                            yield line
+                            continue
+                        if primary_busy() or INTERCOM_FLAG_PATH.exists():
+                            retire()
+                            break
+                        if discovery_failed(line) or "Error communicating with wayland" in line:
+                            log("Mac HD display or discovery failed, retrying separately")
+                            retire(15)
+                            break
+                        if "Initialized server socket(s)" in line:
+                            log(f"Mac HD listener ready, {MAC_SIZE}, H.264 up to 60 fps")
+                        elif _mirror_start(line) and not video:
+                            video = True
+                            enter_video(hd.pid)
+                        elif _audio_start(line) and not audio:
+                            audio = True
+                            set_audio_active(True)
+                            if not video:
+                                pause_conflicting_media()
+                        elif (video and _mirror_end(line)) or (audio and _session_end(line)):
+                            retire()
+                            break
+                        elif audio and _audio_end(line):
+                            audio = False
+                            set_audio_active(False)
+                        if any(s in line for s in ("geometry is", "locked-viewport", "starting mirroring")):
+                            log(f"Mac HD {line[:200]}")
+        finally:
+            retire()
+
+
+# The validated ARM64 module negotiates the display for each SETUP. Keep
+# the stock two-listener path as a fallback for unsupported receiver builds.
+SINGLE_PROFILE_SHA256 = "7504d4d4398c83e3f55dab4b2039a5e9ac31fb3c08fb692db1a63f2e99d5841a"
+SINGLE_PROFILE = "/usr/local/lib/libview_profile_7504d4d4398c83e3.so"
+
+
+def single_supported() -> bool:
+    # Only load this module on the combined receiver and rotation build
+    # validated here. A replacement binary falls back to stock behavior.
+    try:
+        if not mac_hd_supported():
+            return False
+        st = Path(SINGLE_PROFILE).lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode & 0o022 or st.st_size > 160_000:
+            return False
+        for path, expected in (
+            (UXPLAY_BIN, "111e62e9011adb0fe62e1e6bf6b312f86db7ba7f5507ec8c98a94ae95acf419a"),
+            (AUTOROTATE_SO, "6b6c86281acb4efe1b586ff61377d27ed9c91d2c6dc6968bdcd49971c7952133"),
+            (SINGLE_PROFILE, SINGLE_PROFILE_SHA256),
+        ):
+            if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
+                return False
+        return True
+    except OSError:
+        return False
+
+
+def single_cmd(standard: list[str], auto_hevc: bool) -> list[str]:
+    # Use the original phone chain. The named elements are on the video path only.
+    cmd = standard[standard.index(UXPLAY_BIN):]
+    if auto_hevc and "-h265" not in cmd:
+        cmd.append("-h265")
+    cmd[cmd.index("-vp")+1] += " name=ts_parser"
+    cmd[cmd.index("-vd")+1] += " name=ts_decoder"
+    # The rotation plug-in assumes a letterboxed desktop when the output
+    # is extra wide. A rotated 590x1280 mobile stream is already unpadded.
+    # The profile applies independent iPhone portrait and iPad landscape
+    # crops after rotation. Keep square pixels for every sender.
+    i = cmd.index("-vc") + 1
+    cmd[i] = cmd[i].replace("name=autocrop", "name=ts_crop")
+    # A tall phone frame can be larger than the landscape surface. Keep
+    # the original Wayland fullscreen option for the compositor viewport.
+    return cmd
+
+
 def main() -> int:
     # Startup failsafe & multi-core IRQ/RPS/Weston tuning
     if MIRROR_FLAG_PATH.exists() or MIRROR_FLAG_PATH.is_symlink():
@@ -928,10 +1184,12 @@ def main() -> int:
             return
         turbo_active = True
         turbo_pid = uxplay_pid
+        # Start the worker before waking the UI and pausing local media so
+        # the governor can ramp up while the first video buffers arrive.
+        request_hardware_turbo(True, uxplay_pid)
         pause_conflicting_media(force=True)
         set_screen_hold(True)
         set_webkit_paused(True)
-        request_hardware_turbo(True, uxplay_pid)
 
     def exit_mirror_turbo() -> None:
         nonlocal turbo_active, turbo_pid
@@ -964,10 +1222,16 @@ def main() -> int:
     apply_system_tuning()
     tuned_ino = wayland_inode()
 
-    cmd = build_cmd(h265_mode())
-    log(f"deterministic AirPlay MAC: {cmd[cmd.index('-m') + 1]}")
     expected_restart = False
     h265_runtime = False
+    mac_hd = mac_hd_supported()
+    single = single_supported()
+    if single:
+        env["LD_PRELOAD"] = AUTOROTATE_SO + ":" + SINGLE_PROFILE
+        log("single-view ready, automatic video profile")
+    elif mac_hd:
+        log("single-view components missing or incompatible, using separate receivers")
+    mac_size = not mac_hd and _read_state().get("mac") is True
     check_discovery = True
     next_discovery_check = 0.0
 
@@ -1000,11 +1264,15 @@ def main() -> int:
             _yield_flag_path().unlink(missing_ok=True)
             cfg_h265 = _read_client_cfg().get("airplay_h265")
             h265_forced = isinstance(cfg_h265, bool)
-            cmd = build_cmd(cfg_h265 if h265_forced else (h265_runtime or h265_mode()))
-            h265_on = "-h265" in cmd
+            cmd = build_cmd(cfg_h265 if h265_forced else (h265_runtime or h265_mode()), mac_size)
             supported = uxplay_supported_options(UXPLAY_BIN)
+            if single:
+                auto_hevc = not h265_forced and "-h265" in (supported or ())
+                cmd = single_cmd(cmd, auto_hevc)
+            h265_on = "-h265" in cmd
             can_h265 = not h265_forced and (supported is None or "-h265" in supported)
-            log(f"launching {UXPLAY_BIN} (Adreno 506 GPU viewport + ARM64 NEON + VSync 30fps{', H.265 on' if h265_on else ''})")
+            rate = "Mac 60 / mobile 30" if single else "30"
+            log(f"launching {UXPLAY_BIN} (Adreno 506 GPU viewport + ARM64 NEON + VSync {rate}fps{', H.265 on' if h265_on else ''})")
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -1023,16 +1291,24 @@ def main() -> int:
             boost_process_priority(proc.pid)
             mirror_active = False
             audio_active = False
+            peer_closed = False
+            from_mac: bool | None = None
             last_meta = {}
 
             assert proc.stdout is not None
+            lines = receiver_lines(proc, env, mac_hd and not single, lambda: audio_active or mirror_active,
+                                   enter_mirror_turbo, exit_mirror_turbo)
             try:
-                for raw_line in proc.stdout:
+                for raw_line in lines:
                     line = raw_line.rstrip()
-                    if _should_log_uxplay_line(line, last_meta):
+                    if "connection request from" not in line and _should_log_uxplay_line(line, last_meta):
                         print(line, flush=True)
                     if discovery_failed(line):
                         check_discovery = True
+
+                    kind = sender_is_mac(line)
+                    if kind is not None:
+                        from_mac = kind
 
                     if not h265_on and can_h265 and needs_h265(line):
                         expected_restart = True
@@ -1073,10 +1349,7 @@ def main() -> int:
                         stop_proc(proc)
                         break
 
-                    if (
-                        "raop_rtp starting audio" in line
-                        or "Begin streaming to GStreamer audio pipeline" in line
-                    ):
+                    if _audio_start(line):
                         if INTERCOM_FLAG_PATH.exists():
                             expected_restart = True
                             stop_proc(proc)
@@ -1087,41 +1360,33 @@ def main() -> int:
                         if not was_audio and not mirror_active:
                             pause_conflicting_media()
 
-                    if audio_active and (
-                        ("raop_rtp_audio" in line and ("exiting" in line or "stopped" in line or "closed" in line))
-                        or "End streaming to GStreamer audio pipeline" in line
-                        or "ntp timeout" in line
-                        or "Resetting" in line
-                        or "Open connections: 0" in line
-                        or "lost connection with client" in line
-                    ):
+                    if audio_active and _audio_end(line):
                         audio_active = False
                         set_audio_active(False)
 
-                    if (
-                        "raop_rtp_mirror starting mirroring" in line
-                        or "Begin streaming to GStreamer video pipeline" in line
-                    ):
+                    if _mirror_start(line):
                         if INTERCOM_FLAG_PATH.exists():
                             expected_restart = True
                             stop_proc(proc)
                             break
+                        if not mac_hd and from_mac is not None and from_mac != mac_size:
+                            mac_size = from_mac
+                            _save_state(mac=from_mac)
+                            if from_mac:
+                                expected_restart = True
+                                log(f"a Mac is mirroring -> restarting uxplay with -s {MAC_SIZE}; it has to connect again")
+                                if audio_active:
+                                    audio_active = False
+                                    set_audio_active(False)
+                                stop_proc(proc)
+                                ask_to_connect_again()
+                                break
+                            log(f"a phone is mirroring at the Mac's size -> {PHONE_SIZE} from the next connection on")
                         mirror_active = True
                         enter_mirror_turbo(proc.pid)
 
-                    elif mirror_active and (
-                        "raop_rtp_mirror tcp socket was closed" in line
-                        or "raop_rtp_mirror tcp socket is closed" in line
-                        or "raop_rtp_mirror exiting TCP thread" in line
-                        or "raop_rtp_mirror->running is no longer true" in line
-                        or "End streaming to GStreamer video pipeline" in line
-                        or "ntp timeout" in line
-                        or "Resetting" in line
-                        or "Open connections: 0" in line
-                        or "lost connection with client" in line
-                        or "xdg_wm_base" in line
-                        or "Error communicating with wayland" in line
-                    ):
+                    elif mirror_active and _mirror_end(line):
+                        peer_closed = single and _peer_closed_video(line)
                         log("mirroring stopped -> restoring UI & closing video window immediately")
                         expected_restart = True
                         mirror_active = False
@@ -1134,6 +1399,9 @@ def main() -> int:
                 if not (shutting_down or expected_restart):
                     raise
             finally:
+                lines.close()
+                if proc.poll() is None:
+                    stop_proc(proc)
                 rc = proc.wait()
                 _release_stdout_owner(proc)
                 if proc.stdout is not None:
@@ -1149,9 +1417,15 @@ def main() -> int:
                 display_changed = bool(cur_ino and cur_ino != launch_ino)
                 if expected_restart or display_changed or INTERCOM_FLAG_PATH.exists() or time.monotonic() - started_at >= 30:
                     short_failures = 0
-                    delay = 0.12
+                    # The old listener has already been reaped. On a clean
+                    # disconnect, re-advertise without the fault retry delay.
+                    delay = 0.0 if peer_closed and not display_changed else 0.12
                 else:
                     short_failures = min(short_failures + 1, 5)
+                    if single and short_failures >= 2:
+                        single = False
+                        env["LD_PRELOAD"] = AUTOROTATE_SO
+                        log("single-view unavailable, restoring both receivers")
                     delay = min(2 ** (short_failures - 1), 15)
                     log(f"uxplay exited early (rc={rc}); retrying in {delay}s (failure {short_failures})")
                 shutdown_event.wait(delay)

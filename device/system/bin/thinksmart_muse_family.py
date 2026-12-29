@@ -5,14 +5,17 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import re
 import secrets
 import sqlite3
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import thinksmart_tz as tz
+import thinksmart_muse_rooms as rooms
 
 ROOT = Path('/home/ubuntu/.config/thinksmart-client/muse-family')
 SECTIONS = ('tasks', 'weather', 'alarms', 'schedules', 'checkins', 'countdowns', 'messages', 'health', 'news')
@@ -82,8 +85,10 @@ def validate_settings(data, old, binding):
             raise FamilyError('设置类型错误')
         if key in ('morning', 'evening') and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', value):
             raise FamilyError('请设置有效的 24 小时时间')
-        if key == 'sections' and (not value or any(s not in SECTIONS for s in value)):
-            raise FamilyError('请至少选择一个简报栏目')
+        if key == 'sections':
+            if not value or any(s not in SECTIONS for s in value):
+                raise FamilyError('请至少选择一个简报栏目')
+            value = list(dict.fromkeys(value))
         if key == 'library_mode' and value not in ('auto', 'local', 'nas'):
             raise FamilyError('请选择自动、本机或 NAS')
         if key == 'folder':
@@ -97,7 +102,20 @@ def validate_settings(data, old, binding):
             except storage.StorageError:
                 raise FamilyError('请选择工作区内的子目录，不能选择根目录') from None
         if key == 'news_url' and value:
-            if not clean(value, 800).startswith('https://') or '@' in value or '?' in value or '#' in value:
+            value = clean(value, 800)
+            uri = urlsplit(value)
+            if (
+                uri.scheme != 'https'
+                or not uri.hostname
+                or uri.username is not None
+                or uri.port not in (443, None)
+                or uri.query
+                or uri.fragment
+                or '@' in value
+                or '%' in uri.netloc
+                or not re.fullmatch(r'[a-zA-Z0-9.-]+', uri.hostname)
+                or '.' not in uri.hostname
+            ):
                 raise FamilyError('请输入不含账号、参数的公开 HTTPS RSS 地址')
         new[key] = value
     if new['morning_on'] and new['evening_on'] and new['morning'] == new['evening']:
@@ -187,26 +205,69 @@ def _edit(t, p, now):
         t.update(state='open', pinned=True, reminded='')
 
 
+_INIT_DBS: set[tuple[str, int]] = set()
+_REQUIRED_TABLES = ('kv', 'tasks', 'requests', 'docs', 'editions')
+
+
 class Store:
     def __init__(self, root=None):
         self.root = Path(root or ROOT)
         self.path = self.root / 'family.sqlite'
 
+    @staticmethod
+    def _ensure_tables(c):
+        c.execute('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)')
+        c.execute(
+            'CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, state TEXT, stamp INT, data TEXT)'
+        )
+        c.execute('CREATE TABLE IF NOT EXISTS requests(k TEXT PRIMARY KEY, sig TEXT, id TEXT)')
+        c.execute('CREATE TABLE IF NOT EXISTS docs(path TEXT PRIMARY KEY, tag TEXT, data TEXT)')
+        c.execute('CREATE TABLE IF NOT EXISTS editions(k TEXT PRIMARY KEY, data TEXT, at INT)')
+
     @contextlib.contextmanager
-    def db(self):
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    def db(self, *, write=True):
+        if write or not self.path.exists():
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with contextlib.closing(sqlite3.connect(self.path, timeout=5)) as c:
+                c.execute('PRAGMA busy_timeout=5000')
+                c.execute('PRAGMA secure_delete=ON')
+                try:
+                    key = (str(self.path), os.stat(self.path).st_ino)
+                except OSError:
+                    key = None
+                if key is None or key not in _INIT_DBS:
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        c.execute('PRAGMA journal_mode=WAL')
+                        c.execute('PRAGMA synchronous=NORMAL')
+                c.execute('BEGIN IMMEDIATE')
+                if key is None or key not in _INIT_DBS:
+                    self._ensure_tables(c)
+                    if key is not None:
+                        if len(_INIT_DBS) > 32:
+                            _INIT_DBS.clear()
+                        _INIT_DBS.add(key)
+                yield c
+                c.commit()
+            return
         with contextlib.closing(sqlite3.connect(self.path, timeout=5)) as c:
-            c.execute('PRAGMA secure_delete=ON')
-            c.execute('BEGIN IMMEDIATE')
-            c.execute('CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)')
-            c.execute(
-                'CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, state TEXT, stamp INT, data TEXT)'
-            )
-            c.execute('CREATE TABLE IF NOT EXISTS requests(k TEXT PRIMARY KEY, sig TEXT, id TEXT)')
-            c.execute('CREATE TABLE IF NOT EXISTS docs(path TEXT PRIMARY KEY, tag TEXT, data TEXT)')
-            c.execute('CREATE TABLE IF NOT EXISTS editions(k TEXT PRIMARY KEY, data TEXT, at INT)')
+            c.execute('PRAGMA busy_timeout=5000')
+            try:
+                key = (str(self.path), os.stat(self.path).st_ino)
+            except OSError:
+                key = None
+            if key is None or key not in _INIT_DBS:
+                have = c.execute(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('kv','tasks','requests','docs','editions')"
+                ).fetchone()[0]
+                if have < len(_REQUIRED_TABLES):
+                    c.execute('BEGIN IMMEDIATE')
+                    self._ensure_tables(c)
+                    c.commit()
+                if key is not None:
+                    if len(_INIT_DBS) > 32:
+                        _INIT_DBS.clear()
+                    _INIT_DBS.add(key)
             yield c
-            c.commit()
 
     @staticmethod
     def get(c, key, default=None):
@@ -223,7 +284,7 @@ class Store:
     def settings(self):
         if not self.path.exists():
             return DEFAULT.copy()
-        with self.db() as c:
+        with self.db(write=False) as c:
             return self.config(c)
 
     def configure(self, data, binding):
@@ -251,6 +312,7 @@ class Store:
         self.put(c, 'receipt_binding', None)
         self.put(c, 'scan', {})
         self.put(c, 'refresh', False)
+        self.put(c, 'make_folder', False)
         self.put(c, 'generation', identifier())
 
     def revoke(self):
@@ -260,16 +322,18 @@ class Store:
                 self.clear_docs(c)
                 self.put(c, 'settings', dict(cfg, library=False, cloud=False, source='', revision=''))
 
-    def request_scan(self):
+    def request_scan(self, make_folder=False):
         with self.db() as c:
             if not self.config(c)['library']:
                 raise FamilyError('先到后台「Muse 云电脑 → 家庭与文件」里打开「让 Muse 能搜家里的资料」')
+            if make_folder:
+                self.put(c, 'make_folder', True)
             self.put(c, 'refresh', True)
 
     def library_info(self):
         if not self.path.exists():
             return {}
-        with self.db() as c:
+        with self.db(write=False) as c:
             return dict(
                 self.get(c, 'scan', {}),
                 queued=self.get(c, 'refresh', False),
@@ -277,19 +341,24 @@ class Store:
             )
 
     def tasks(self, history=False):
-        with self.db() as c:
-            sql = "SELECT data FROM tasks WHERE state='open' ORDER BY stamp DESC"
-            tasks = [json.loads(row[0]) for row in c.execute(sql)]
-            pinned = self.get(c, 'explicit_pin')
-            tasks.sort(key=lambda t: (not t['pinned'], t['id'] != pinned, t['due'] or '9999'))
-            if history:
-                tasks += [
-                    json.loads(r[0])
-                    for r in c.execute(
-                        "SELECT data FROM tasks WHERE state!='open' ORDER BY stamp DESC LIMIT 20"
-                    )
-                ]
-            return tasks
+        if not self.path.exists():
+            return []
+        with self.db(write=False) as c:
+            return self.tasks_from(c, history=history)
+
+    def tasks_from(self, c, history=False):
+        sql = "SELECT data FROM tasks WHERE state='open' ORDER BY stamp DESC"
+        tasks = [json.loads(row[0]) for row in c.execute(sql)]
+        pinned = self.get(c, 'explicit_pin')
+        tasks.sort(key=lambda t: (not t['pinned'], t['id'] != pinned, t['due'] or '9999'))
+        if history:
+            tasks += [
+                json.loads(r[0])
+                for r in c.execute(
+                    "SELECT data FROM tasks WHERE state!='open' ORDER BY stamp DESC LIMIT 20"
+                )
+            ]
+        return tasks
 
     def _save(self, c, task):
         c.execute(
@@ -393,7 +462,9 @@ class Store:
 
     def enqueue(self, c, key, text, expires, after):
         queue = self.get(c, 'outbox', {})
-        queue[key] = dict(text=text[:350], expires=expires, after=after, token=identifier(), attempts=0)
+        route = rooms.current()
+        queue[key] = dict(text=text[:350], expires=expires, after=after, token=identifier(), attempts=0,
+                          scope=route.delivery_scope('report') if not route.problem else 'blocked')
         self.put(c, 'outbox', dict(list(queue.items())[-48:]))
 
     def outgoing(self, now):
@@ -407,14 +478,20 @@ class Store:
             }
             if q != old:
                 self.put(c, 'outbox', q)
-            return next(((k, v) for k, v in q.items() if v['after'] <= now), None)
+            route = rooms.current()
+            if route.problem:
+                return None
+            return next(((k, v) for k, v in q.items() if v['after'] <= now and not v.get('uncertain')
+                         and rooms.belongs(v, route)), None)
 
     def sent(self, key, token, ok, now):
         with self.db() as c:
             queue = self.get(c, 'outbox', {})
             if queue.get(key, {}).get('token') != token:
                 return
-            if ok:
+            if ok is None:
+                queue[key]['uncertain'] = True
+            elif ok:
                 del queue[key]
             else:
                 v = queue[key]
@@ -423,7 +500,9 @@ class Store:
             self.put(c, 'outbox', queue)
 
     def recent(self):
-        with self.db() as c:
+        if not self.path.exists():
+            return dict(editions=[], waiting=0)
+        with self.db(write=False) as c:
             return dict(
                 editions=[
                     json.loads(r[0]) for r in c.execute('SELECT data FROM editions ORDER BY at DESC LIMIT 14')
@@ -433,7 +512,7 @@ class Store:
 
     def scheduled(self, cfg, now):
         current = now.hour * 60 + now.minute
-        with self.db() as c:
+        with self.db(write=False) as c:
             for slot in ('morning', 'evening'):
                 h, m = map(int, cfg[slot].split(':'))
                 if not cfg[slot + '_on'] or not 0 <= current - h * 60 - m < 10:
@@ -458,6 +537,11 @@ class Store:
             if self.get(c, retry_key) == key:
                 self.put(c, retry_key, '')
                 c.execute('UPDATE editions SET data=? WHERE k=?', (dump(data), key))
+                if (self.config(c)['phone'] and not rooms.current().problem
+                        and self.get(c, 'outbox', {}).get('brief:' + key, {}).get('scope') == 'blocked'):
+                    self.enqueue(
+                        c, 'brief:' + key, data['title'] + '。' + ' '.join(data['lines']), stamp + 7200, stamp
+                    )
                 return True
             if not c.execute(
                 'INSERT OR IGNORE INTO editions VALUES(?,?,?)', (key, dump(data), stamp)
@@ -513,17 +597,17 @@ def edition(slot, now, cfg, tasks, brief, *, health='', news=()):
                 text = forecast.get('textDay') or forecast.get('text') or forecast.get('day') or ''
                 hi = forecast.get('tempMax', forecast.get('max'))
                 lo = forecast.get('tempMin', forecast.get('min'))
-                if text or hi is not None:
+                if text or hi not in (None, ''):
                     tip = '，记得带伞' if '雨' in str(text) else ''
                     try:
                         if float(lo) <= 15:
                             tip += '，出门带件外套'
                     except (ValueError, TypeError):
                         pass
-                    span = f' {lo} 至 {hi}°C' if lo is not None and hi is not None else ''
+                    span = f' {lo} 至 {hi}°C' if lo not in (None, '') and hi not in (None, '') else ''
                     lines.append(f'{label}天气 · {text}{span}{tip}')
                     continue
-            if section.get('text') and section.get('temp') is not None:
+            if section.get('text') and section.get('temp') not in (None, ''):
                 lines.append(
                     f'当前天气 · {section["text"]} {section["temp"]}°C'
                     + ('，明日预报暂缺' if not morning else '')

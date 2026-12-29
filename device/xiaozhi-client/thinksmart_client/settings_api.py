@@ -330,7 +330,7 @@ def register(app, client, origin_ok):
     async def set_assistant(values, skip_hub_sync=False):
         nonlocal _saved_voice_snap
         _saved_voice_snap = None
-        own = {k: v for k, v in values.items() if k in assistant.LIMITS or k in ('wake_words', 'custom_wake_words', 'wake_verify', 'wake_local_verify', 'wake_sound', 'muse_wake_enabled', 'muse_wake_word')}
+        own = {k: v for k, v in values.items() if k in assistant.LIMITS or k in ('wake_words', 'custom_wake_words', 'wake_verify', 'wake_local_verify', 'wake_custom_verify', 'wake_sound', 'muse_wake_enabled', 'muse_wake_word')}
         rest = {k: v for k, v in values.items() if k not in own}
         if own:
             try:
@@ -658,7 +658,7 @@ def register(app, client, origin_ok):
             return web.json_response({'ok': False, 'error': '正在切换唤醒词，请 2 秒后再试喊检测'},
                                      status=409, headers={'Cache-Control': 'no-store'})
         if getattr(getattr(client, 'keys', None), 'mic_on', True) is False:
-            return web.json_response({'ok': False, 'error': '机身顶部麦克风开关已关闭，请先拨开麦克风开关再试喊检测'},
+            return web.json_response({'ok': False, 'error': '机身上的麦克风开关关着，拨回来再试喊'},
                                      status=409, headers={'Cache-Control': 'no-store'})
         test_id = test_id or secrets.token_hex(16)
         dur = client.start_wake_test(18.0, test_id=test_id) if hasattr(client, 'start_wake_test') else 18.0

@@ -306,7 +306,7 @@ class TestWrapperH265AndOptions(unittest.TestCase):
         main_src = src[src.index('def main() -> int:'):]
         self.assertIn('if not h265_on and can_h265 and needs_h265(line):', main_src)
         self.assertIn('remember_h265()', main_src)
-        self.assertIn('cmd = build_cmd(cfg_h265 if h265_forced else (h265_runtime or h265_mode()))', main_src)
+        self.assertIn('cmd = build_cmd(cfg_h265 if h265_forced else (h265_runtime or h265_mode())', main_src)
         self.assertNotIn('set_hardware_turbo(', main_src.split('def handle_sig')[0].replace('request_hardware_turbo(', ''))
 
     def test_turbo_runs_off_the_reader_thread_in_order(self):
@@ -373,7 +373,7 @@ class TestInstallShPref(unittest.TestCase):
 @unittest.skipUnless(APP_JS.is_file(), 'client web page not in this tree')
 class TestScreenCard(unittest.TestCase):
     def test_settings_card_shows_starting_state(self):
-        js = APP_JS.read_text(encoding='utf-8')
+        js = APP_JS.with_name('settings_base.js').read_text(encoding='utf-8')
         self.assertIn("ap.running === false", js)
         self.assertIn("const want = !(ui.airplay && ui.airplay.enabled);", js)
 

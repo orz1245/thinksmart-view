@@ -16,14 +16,20 @@
    syncSaverHold() 里问 tsGalleryHoldsSaver()。
    Claude 12-18 r89：天气画报换成真照片（Wikimedia Commons 精选风景照，7 种天气 × 清晨/白天/傍晚/夜晚，web/wx/*.webp）；
    左上角写着地方、作者和许可（CC BY / CC BY-SA 要求署名），详细出处在 web/wx/CREDITS.md。照片打不开才退回代码画的那套。 */
-(() => {
+document.currentScript.mountHomePart = function (part, photoCore) {
   'use strict';
+  part.cleanup(() => {
+    delete window.tsGalleryOnState;
+    delete window.tsGalleryHoldsSaver;
+    delete window.tsGallery;
+  });
+  const { pfBuildSlides, pfPreload, pfPhotoUrl, pfMakeBackdrop, pfMemoryYears, pfFmtTaken, tsFrostFree } = photoCore;
   const THEME_ID = 'gallery';
   const NIGHT_END = 6 * 60 + 30;          // 夜里 0:00–6:30
   const UI_MS = 8000;                     // 点一下以后多久没碰就收起
   const MIN_SEC = 30;                     // 桌面上的照片最快 30 秒换一张
   const COVER_CROP = 0.07;                // 和相框一样：铺满只裁掉不到 7% 才铺满，不然完整显示 + 模糊底
-  const FULL_PAGES = ['cpage', 'musePage', 'photoFramePage', 'wpage', 'tpage', 'toolPage'];   // 盖满整屏的页面：画报整个藏起来
+  const FULL_PAGES = ['cpage', 'musePage', 'photoFramePage', 'marketPage', 'wpage', 'tpage', 'toolPage'];   // 盖满整屏的页面：画报整个藏起来
   const COVER_PAGES = FULL_PAGES.concat(['modal']);                                            // 弹窗：画报还在后面，但不收起、不换图
   const WEEK = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
   const ICON_MSG = '<path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12.5h5"/>';
@@ -46,6 +52,7 @@
   let photos = [], pSet = {}, slides = [], sIdx = 0, sTimer = 0, showGen = 0, loadGen = 0, pLoading = false, showing = false;
   let photoSource = null, listCtl = null, slideCtl = null;
   let pLoadedSig = null, pRetryT = 0, pFail = 0, layerNo = 0, clearT = 0, kbFlip = false, photoShown = false;
+  let shownId = '', goneT = 0;            // 现在画着的是哪一张；它被删掉、藏起来以后最多再留三秒
 
   /* ---------- 样式 ---------- */
   const CSS = `
@@ -63,6 +70,7 @@ html.gal-cov .gal-kb { animation-play-state: paused; }
 html.gal-cov .gal-fx, html.gal-night .gal-fx, html.gal-photo .gal-fx { display: none; }
 html.gal-photo .gal-scene { visibility: hidden; }
 .gal-bg, .gal-scene, .gal-fx, .gal-layer, .gal-shade, .gal-dim, .gal-info, .gal-nl { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+.gal-bg { z-index: 0; }      /* 自成一层：里面照片的上下次序只在底图里算，不会盖住后面的时间、天气和文字 */
 .gal-scene svg { display: block; width: 100%; height: 100%; }
 .gal-wp { position: absolute; left: 0; top: 0; right: 0; bottom: 0; opacity: 0; transition: opacity 1.4s ease; will-change: opacity; }
 .gal-wp.on { opacity: 1; }
@@ -76,19 +84,20 @@ html.gal-photo .gal-scene { visibility: hidden; }
 .gal-fx i.snow { animation-duration: 16s; }
 .gal-fx i.snow.b { animation-duration: 26s; }
 @keyframes galFall { from { transform: translate3d(0px, 0px, 0px); } to { transform: translate3d(0px, 240px, 0px); } }
-body.still .gal-fx i, body.paused .gal-fx i { animation-play-state: paused; }
-.gal-layer { opacity: 0; overflow: hidden; transition: opacity 1.4s ease; will-change: opacity; }
-.gal-layer.on { opacity: 1; }
-.gal-kb { position: absolute; left: 0; top: 0; right: 0; bottom: 0; will-change: transform; }
+body.still .gal-fx i, body.paused .gal-fx i, body.overlay-open .gal-fx i { animation-play-state: paused; }
+.gal-layer { opacity: 0; overflow: hidden; background: #07090d; transition: opacity 1.4s ease; will-change: opacity; }
+.gal-layer.on { opacity: 1; z-index: 2; }
+.gal-layer.leaving { opacity: 1; z-index: 1; transition: none; }
+.gal-kb { position: absolute; left: 0; top: 0; right: 0; bottom: 0; z-index: 2; will-change: transform; }
 .gal-kb.kb-in { animation: galKbIn 33s ease-out forwards; }
 .gal-kb.kb-out { animation: galKbOut 33s ease-out forwards; }
 @keyframes galKbIn { from { transform: scale(1); } to { transform: scale(1.06); } }
 @keyframes galKbOut { from { transform: scale(1.06); } to { transform: scale(1); } }
-body.paused .gal-kb { animation-play-state: paused; }
+body.paused .gal-kb, body.overlay-open .gal-kb { animation-play-state: paused; }
 .gal-img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 .gal-img.cover { object-fit: cover; }
 .gal-img.contain { object-fit: contain; }
-.gal-blur { position: absolute; left: 0; top: 0; width: 100%; height: 100%; opacity: .8; }
+.gal-blur { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: 1; opacity: .8; }
 .gal-shade { pointer-events: none; background: linear-gradient(180deg, rgba(4,6,10,.42) 0px, rgba(4,6,10,0) 200px), linear-gradient(0deg, rgba(4,6,10,.8) 0px, rgba(4,6,10,.46) 230px, rgba(4,6,10,0) 480px); }
 html[data-theme="light"] .gal-shade { background: linear-gradient(180deg, rgba(4,6,10,.3) 0px, rgba(4,6,10,0) 190px), linear-gradient(0deg, rgba(250,248,244,.97) 0px, rgba(250,248,244,.92) 200px, rgba(250,248,244,.6) 270px, rgba(250,248,244,0) 400px); }
 .gal-dim { pointer-events: none; background: rgba(4,6,10,.52); opacity: 0; transition: opacity .2s ease; will-change: opacity; }
@@ -104,7 +113,12 @@ html[data-theme="light"] .gal-info { color: #1c1812; }
 .gal-wx { display: flex; align-items: center; gap: 14px; padding-top: 8px; }
 .gal-wx:empty { display: none; }
 @media (orientation: landscape) {
+  .gal-clock { max-width: calc(100% - 436px); }
+  .gal-wx { min-width: 0; }
+  .gal-wx .gw-t { min-width: 0; }
+  .gal-wx small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .gal-wx.wide { align-self: flex-start; padding-top: 6px; }
+  .gal-music { max-width: 340px; }
 }
 .gal-wx .gw-i svg { display: block; width: 76px; height: 76px; }
 .gal-wx b { display: block; font-size: 64px; line-height: 70px; font-weight: 700; letter-spacing: -1px; text-shadow: 0 1px 12px rgba(0,0,0,.3); }
@@ -190,6 +204,7 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
   .gal-wimg { object-position: var(--pp, 50% 50%); }
   .gal-nt b { font-size: 180px; line-height: 170px; }
   .gal-img.contain { object-position: 50% 22%; }   /* 竖屏放不满的横图往上挪，避开下面的时钟 */
+  .gal-kb.kb-port-contain { transform-origin: 50% 25%; }
 }
 `;
 
@@ -398,10 +413,12 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     if (built) return;
     built = true;
     const css = document.createElement('style');
+    part.own(css);
     css.id = 'ts-gallery-css';
     css.textContent = CSS;
     document.head.appendChild(css);
     const g = document.createElement('div');
+    part.own(g);
     g.id = 'tsGal';
     g.setAttribute('aria-label', '画报');
     g.innerHTML = '<div class="gal-bg"><div class="gal-scene" id="galScene"></div><div class="gal-fx" id="galFx"></div>'
@@ -413,6 +430,7 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
       + '<div class="gal-nl"><div class="gal-nt" id="galNt"><b class="num" id="galNtTime"></b><span id="galNtSub"></span></div></div>';
     document.body.insertBefore(g, document.body.firstChild);
     const top = document.createElement('div');
+    part.own(top);
     top.id = 'tsGalTop';
     top.innerHTML = '<div class="gal-head" id="galHead"><b class="gal-h-time num" id="galHTime"></b><span class="gal-h-date" id="galHDate"></span><button class="gal-h-wx" id="galHWx" type="button" aria-label="天气详情"></button></div>';
     document.body.appendChild(top);
@@ -431,30 +449,37 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     byId('galHWx').addEventListener('click', () => { if (active && uiOn && has('openWeatherPage')) openWeatherPage(); });
     const wrap = document.querySelector('.wrap');
     if (wrap) {
-      wrap.addEventListener('click', e => {
+      part.on(wrap, 'click', e => {
         if (!active || !uiOn) return;
         const t = e.target;
         if (t === wrap || (t.classList && (t.classList.contains('top') || t.classList.contains('mid')))) showUi(false);
       });
     }
-    document.addEventListener('pointerdown', () => { if (active && uiOn) armHide(); }, { capture: true, passive: true });
-    byId('mBar')?.addEventListener('pointerup', () => { if (active && uiOn) armHide(); });
+    part.on(document, 'pointerdown', () => { if (active && uiOn) armHide(); }, { capture: true, passive: true });
+    part.on(byId('mBar'), 'pointerup', () => { if (active && uiOn) armHide(); });
     // 点一下刚展开的 450 毫秒里，同一下触摸（WebKitGTK 有时补一个鼠标按下）不能顺手点中刚冒出来的按钮
-    document.addEventListener('click', e => {
+    part.on(document, 'click', e => {
       if (!active || !uiOn || performance.now() - uiAt > 450) return;
       const t = e.target;
       if (t && t.closest && t.closest('.wrap, #tsGalTop')) { e.preventDefault(); e.stopPropagation(); }
     }, true);
-    const mo = new MutationObserver(() => { if (active) sync(); });
-    COVER_PAGES.forEach(id => { const el = byId(id); if (el) mo.observe(el, { attributes: true, attributeFilter: ['class'] }); });
-    mo.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-    document.addEventListener('visibilitychange', () => { if (active) sync(); });
-    window.addEventListener('resize', onResize);
+    galMo = new MutationObserver(() => { if (active) sync(); });
+    part.on(document, 'visibilitychange', () => { if (active) sync(); });
+    part.on(window, 'resize', onResize);
+  }
+  let galMo = null, needRelayout = false;
+  function bindGalMo(on) {
+    if (!galMo) return;
+    galMo.disconnect();
+    if (!on) return;
+    COVER_PAGES.forEach(id => { const el = byId(id); if (el) galMo.observe(el, { attributes: true, attributeFilter: ['class'] }); });
+    galMo.observe(document.body, { attributes: true, attributeFilter: ['class'] });
   }
 
   function openChip(go) {
     if (go === 'alarms' || go === 'messages' || go === 'checkins') { if (has('openMessages')) openMessages(go); return; }
     if (go === 'cd') { if (has('openCountdownPage')) openCountdownPage(); return; }
+    if (go === 'weather') { if (has('openWxAlert')) openWxAlert(); return; }
     showUi(true);   // 节气、放假：点开看日历
   }
 
@@ -464,19 +489,33 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     active = on;
     if (on) {
       build();
+      bindGalMo(true);
       night = isNight();
       orientKey = innerWidth >= innerHeight ? 'land' : 'port';
+      needRelayout = false;
       de.classList.add('gal-on');
       de.classList.toggle('gal-night', night);
       sceneKey = '';
       onState();
     } else {
+      bindGalMo(false);
       clearTimeout(hideT); hideT = 0;
       clearInterval(chipT); chipT = 0;
+      needRelayout = false;
       resetPhotos(null);
       uiOn = false;
       de.classList.remove('gal-on', 'gal-ui', 'gal-night', 'gal-photo', 'gal-cov');
-      if (built) { clearPoster(); byId('galFx').innerHTML = ''; }
+      delete de.dataset.galScene;
+      if (built) {
+        clearPoster();
+        byId('galFx').innerHTML = '';
+        const muImg = byId('galMuCover');
+        if (muImg) muImg.removeAttribute('src');
+        const muEl = byId('galMusic');
+        if (muEl) muEl.hidden = true;
+        sig.music = '';
+      }
+      if (typeof tsFrostFree === 'function') { try { tsFrostFree(); } catch (_) {} }
       sceneKey = '';
     }
     holdSig = '';
@@ -528,7 +567,7 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     const source = !night && wantPhotos() ? photoSig() : null;
     if (source !== photoSource) resetPhotos(source);
     if (running()) {
-      refreshScene(false);
+      if (!photoShown) refreshScene(false);
       if (source !== null) resumeBackdrop();
     } else pausePhotos();
     if (uiOn) { if (covered()) { clearTimeout(hideT); hideT = 0; } else if (!hideT) armHide(); }
@@ -560,8 +599,11 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     const o = innerWidth >= innerHeight ? 'land' : 'port';
     if (o === orientKey) return;
     orientKey = o;
-    refreshScene(true);
-    if (slides.length && photoShown && !showing && running()) showSlide(sIdx);   // 同一张照片按新的横竖重新铺一遍
+    if (!photoShown) refreshScene(true);
+    if (slides.length && photoShown) {
+      if (!showing && running()) { needRelayout = false; showSlide(sIdx); }
+      else needRelayout = true;
+    }
   }
 
   /* ---------- 时间、天气、接下来、留言、音乐 ---------- */
@@ -582,24 +624,26 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
   }
   function paintWx() {
     const w = plug('weather') && weatherNow(), n = w && w.now;
+    const stale = n && wxOld(w.updated);
+    const caption = stale ? '待更新' : wxCondition(w);
     let key = '';
-    if (n) key = `${n.icon}|${n.temp}|${n.text}|${w.air ? `${w.air.aqi}|${w.air.category}` : ''}`;
+    if (n) key = `${n.icon}|${n.temp}|${caption}|${w.air ? `${w.air.aqi}|${w.air.category}` : ''}`;
     if (key === sig.wx) return;
     sig.wx = key;
     if (!n) { byId('galWx').innerHTML = ''; byId('galHWx').innerHTML = ''; return; }
     let icon = '';
     try { icon = typeof wIcon === 'function' ? wIcon(n.icon) : ''; } catch (_) {}
     let air = '';
-    if (w.air && w.air.aqi) {
+    if (!stale && w.air && w.air.aqi) {
       const cat = String(w.air.category || '');
       let lvl = 5;
       try { lvl = (typeof AQ_LEVEL !== 'undefined' && AQ_LEVEL[cat]) || 5; } catch (_) {}
       air = `<i class="gal-air aq${lvl}">${escH(cat.length > 1 ? cat : '空气' + cat)} ${escH(w.air.aqi)}</i>`;
     }
     const temp = n.temp == null || n.temp === '' ? '--' : n.temp;
-    byId('galWx').classList.toggle('wide', String(n.text || '').length >= 5 || String(w.air?.category || '').length > 2);
-    byId('galWx').innerHTML = `<span class="gw-i">${icon}</span><span class="gw-t"><b class="num">${escH(temp)}°</b><small>${escH(n.text || '')}${air}</small></span>`;
-    byId('galHWx').innerHTML = `${icon}<b class="num">${escH(temp)}°</b><span>${escH(n.text || '')}</span>`;
+    byId('galWx').classList.toggle('wide', caption.length >= 5 || String(w.air?.category || '').length > 2);
+    byId('galWx').innerHTML = `<span class="gw-i">${icon}</span><span class="gw-t"><b class="num">${escH(temp)}°</b><small>${escH(caption)}${air}</small></span>`;
+    byId('galHWx').innerHTML = `${icon}<b class="num">${escH(temp)}°</b><span>${escH(caption)}</span>`;
   }
   function unreadMsg() {
     if (!plug('messages')) return null;
@@ -655,7 +699,7 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
         cover = typeof ambCover === 'function' ? ambCover() : '';
       } else {
         title = t.title || '未知歌曲';
-        artist = t.artist || '';
+        artist = t.problem ? problemLines(t.problem)[0] : t.artist || '';       // r107：正在重试时说为什么没声音
         cover = (typeof safeCover === 'function' ? safeCover(t.cover) : '') || (typeof cover0 === 'function' ? cover0() : '');
       }
     } catch (_) {}
@@ -734,9 +778,15 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     cap.classList.toggle('gal-capwx', !!m);
     cap.innerHTML = m ? `<em>${escH(m.place)}</em><span>摄影 ${escH(m.by)} · ${escH(m.lic)}</span>` : '';
   }
+  let posterTimer = 0;
+  function dropPoster(img) {
+    img.onload = img.onerror = null;
+    img.removeAttribute('src');
+  }
   function clearPoster() {
+    clearTimeout(posterTimer); posterTimer = 0;
     const box = byId('galScene');
-    if (box) { box.querySelectorAll('img').forEach(im => im.removeAttribute('src')); box.innerHTML = ''; }
+    if (box) { box.querySelectorAll('img').forEach(dropPoster); box.innerHTML = ''; }
     wxSlot = '';
     posterMeta = null;
     paintPosterCap();
@@ -751,6 +801,14 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     }
     const slot = `${pk.name}:${pk.tint}`;
     if (slot === wxSlot && box.querySelector('.gal-wp')) return;   // 同一张：转屏只靠 CSS 换取景，不用重新载
+    // A new request supersedes unfinished decodes and older fades.
+    clearTimeout(posterTimer);
+    const shown = Array.from(box.querySelectorAll('.gal-wp.on')).pop();
+    for (const old of box.querySelectorAll('.gal-wp')) {
+      if (old === shown) continue;
+      old.querySelectorAll('img').forEach(dropPoster);
+      old.remove();
+    }
     wxSlot = slot;
     const el = document.createElement('div');
     el.className = 'gal-wp';
@@ -763,21 +821,30 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     el.appendChild(img);
     if (pk.tint) { const t = document.createElement('i'); t.className = `gal-wt ${pk.tint === 'night' ? 'gal-wtn' : 'gal-wtd'}`; el.appendChild(t); }
     const show = () => {
-      if (wxSlot !== slot || !el.isConnected) return;
+      if (wxSlot !== slot || !el.isConnected || !active || night || photoShown) {
+        img.removeAttribute('src');
+        el.remove();
+        return;
+      }
+      if (!img.naturalWidth || !img.naturalHeight) {
+        img.onerror();
+        return;
+      }
       delete wxFail[pk.name];
       void el.offsetWidth;
       el.classList.add('on');
       posterMeta = meta;
       paintPosterCap();
-      setTimeout(() => {           // 淡入完了再拿掉前面那张（只拿比它早的，后来的不动）
+      img.onload = img.onerror = null;
+      posterTimer = setTimeout(() => {           // 淡入完了再拿掉前面那张（只拿比它早的，后来的不动）
         if (!el.isConnected) return;
         let prev = el.previousElementSibling;
-        while (prev) { const p = prev.previousElementSibling; prev.querySelectorAll('img').forEach(im => im.removeAttribute('src')); prev.remove(); prev = p; }
+        while (prev) { const p = prev.previousElementSibling; prev.querySelectorAll('img').forEach(dropPoster); prev.remove(); prev = p; }
       }, 1600);
     };
     img.onload = () => { if (typeof img.decode === 'function') img.decode().then(show, show); else show(); };   // 先解码好再淡入，不卡那一下
     img.onerror = () => {
-      if (!el.isConnected || wxSlot !== slot) { el.remove(); return; }
+      if (!el.isConnected || wxSlot !== slot || !active || night || photoShown) { el.remove(); return; }
       wxFail[pk.name] = Date.now();
       clearPoster();
       box.innerHTML = sceneSvg(kind, per, innerWidth, innerHeight);
@@ -806,6 +873,7 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
   }
   function refreshScene(force) {
     if (!built || !running()) return;
+    if (photoShown && !sceneOverride) return;
     const W = Math.max(1, Math.round(innerWidth)), H = Math.max(1, Math.round(innerHeight));
     const kind = sceneKind(), per = scenePeriod();
     const key = `${kind}|${per}|${W}x${H}|${new Date().toDateString()}`;
@@ -845,21 +913,37 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
   // 关闭照片、换相册或删除照片时，旧列表、图片和轮播回调都不能再把旧照片画回来。
   function pausePhotos() {
     clearTimeout(sTimer); sTimer = 0;
+    if (clearT) {
+      clearTimeout(clearT); clearT = 0;
+      const idle = byId('galLayer' + (1 - layerNo));
+      if (idle) { idle.classList.remove('on', 'leaving'); clearLayer(idle); }
+      if (photoShown) de.classList.add('gal-photo');
+    }
     if (listCtl) { loadGen++; listCtl.abort(); listCtl = null; pLoading = false; }
     if (slideCtl) { showGen++; slideCtl.abort(); slideCtl = null; showing = false; }
   }
+  function albumOfSig(sig) {
+    if (typeof sig !== 'string') return '';
+    const parts = sig.split('|');
+    return parts.length >= 5 ? parts.slice(4).join('|') : '';
+  }
   function resetPhotos(source) {
+    const keepVisible = source !== null && photoSource !== null && photoShown && albumOfSig(source) === albumOfSig(photoSource);
     pausePhotos();
     clearTimeout(pRetryT); pRetryT = 0;
     photoSource = source;
-    photos = []; slides = []; pSet = {}; sIdx = 0; pFail = 0; pLoadedSig = null;
+    pLoadedSig = null;
+    if (keepVisible) return;
+    photos = []; slides = []; pSet = {}; sIdx = 0; pFail = 0; needRelayout = false;
     if (photoShown) clearPhotoLayers();
   }
   function resumeBackdrop() {
     if (pLoading || showing || pRetryT || photoSource === null) return;
     const sig = photoSource;
     if (sig !== pLoadedSig) { loadPhotos(sig); return; }
-    if (!slides.length || sTimer) return;
+    if (!slides.length) return;
+    if (needRelayout && photoShown) { needRelayout = false; showSlide(sIdx); return; }
+    if (sTimer) return;
     if (!photoShown) showSlide(sIdx); else schedule();
   }
   async function loadPhotos(sig) {
@@ -867,6 +951,8 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     const gen = ++loadGen;
     const ctl = listCtl = new AbortController();
     const deadline = setTimeout(() => ctl.abort(), 15000);
+    const prevShownId = photoShown ? shownId : '';
+    const prevFit = pSet.fit_mode;
     let ok = false;
     try {
       const r = await fetch('/api/home/photos', { cache: 'no-store', signal: ctl.signal });
@@ -888,13 +974,31 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     }
     if (gen !== loadGen || !active) return;
     if (!ok) {
+      // 照片库变过了又读不到新清单：正在看的这张可能就是刚被删掉的，先撤下来，不拿旧清单接着放
+      photos = []; slides = []; sIdx = 0;
+      if (photoShown) clearPhotoLayers();
       pLoadedSig = sig;                       // 先别连着重试，一分钟后再来
       clearTimeout(pRetryT);
       pRetryT = setTimeout(() => { pRetryT = 0; pLoadedSig = null; if (running()) resumeBackdrop(); }, 60000);
       return;
     }
     if (!slides.length) { clearPhotoLayers(); return; }
-    if (running()) showSlide(0);
+    if (photoShown && shownId && !photos.some(p => p.id === shownId)) {
+      // 正在看的这张没了：下一张取好就换上；三秒还没换成（NAS 不在线）也先撤下来
+      const goneId = shownId;
+      clearTimeout(goneT);
+      goneT = setTimeout(() => { goneT = 0; if (photoShown && shownId === goneId) clearPhotoLayers(); }, 3000);
+    }
+    const keptIdx = (photoShown && prevShownId && !needRelayout && prevFit === pSet.fit_mode)
+      ? slides.findIndex(sl => sl.items && sl.items[0] && sl.items[0].id === prevShownId)
+      : -1;
+    if (keptIdx >= 0) {
+      sIdx = keptIdx;
+      paintCaption(slides[sIdx]);
+      if (running()) schedule();
+      return;
+    }
+    if (running()) { needRelayout = false; showSlide(0); }
   }
   function cropFrac(iw, ih, W, H) {
     if (!iw || !ih) return 1;
@@ -904,26 +1008,35 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
   async function showSlide(i) {
     clearTimeout(sTimer); sTimer = 0;
     if (!slides.length || !running() || !wantPhotos() || photoSource !== photoSig()) return;
+    if (slideCtl) { try { slideCtl.abort(); } catch (_) {} slideCtl = null; }
     const ctl = slideCtl = new AbortController();
     const gen = ++showGen, n = slides.length;
+    const maxTries = Math.min(n, 5);
     showing = true;                             // 正在等图片：状态刷新别从头再来一遍
     try {
-      for (let tries = 0; tries < Math.min(n, 5); tries++) {
+      for (let tries = 0; tries < maxTries; tries++) {
         const idx = (((i + tries) % n) + n) % n, sl = slides[idx];
         let res = [];
         try {
           res = await Promise.all(sl.items.map(p => (typeof pfPreload === 'function' && typeof pfPhotoUrl === 'function') ? pfPreload(pfPhotoUrl(p), 18000, false, ctl.signal) : Promise.resolve({ ok: false })));
         } catch (_) { res = [{ ok: false }]; }
-        if (gen !== showGen || !running() || !wantPhotos() || photoSource !== photoSig()) return;
+        if (gen !== showGen || !running() || !wantPhotos() || photoSource !== photoSig()) {
+          for (const item of res) { if (item && item.img) { try { item.img.src = ''; } catch (_) {} } }
+          return;
+        }
         if (res.length && res.every(x => x && x.ok && x.img)) {
           sIdx = idx;
           pFail = 0;
+          needRelayout = false;
           paintSlide(sl, res);
           showing = false;
           schedule();
           return;
         }
+        for (const item of res) { if (item && item.img) { try { item.img.src = ''; } catch (_) {} } }
       }
+      // Advance past the failed batch so the next retry probes subsequent slides instead of looping forever on the same 5 broken items.
+      sIdx = (((i + maxTries - 1) % n) + n) % n;
       if (++pFail >= 2) clearPhotoLayers();     // 照片一直打不开（NAS 不在线），先看天气画报
       showing = false;
       sTimer = setTimeout(() => { sTimer = 0; if (running()) showSlide(sIdx + 1); }, 60000);
@@ -940,48 +1053,65 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     if (!el) return;
     try {
       el.querySelectorAll('canvas').forEach(c => { c.width = 0; c.height = 0; });
-      el.querySelectorAll('img').forEach(im => im.removeAttribute('src'));
+      el.querySelectorAll('img').forEach(dropPoster);
     } catch (_) {}
     el.innerHTML = '';
   }
   function clearPhotoLayers() {
     if (!built) return;
     clearTimeout(clearT); clearT = 0;
-    for (const id of ['galLayer0', 'galLayer1']) { const el = byId(id); el.classList.remove('on'); clearLayer(el); }
+    clearTimeout(goneT); goneT = 0; shownId = '';
+    for (const id of ['galLayer0', 'galLayer1']) { const el = byId(id); el.classList.remove('on', 'leaving'); clearLayer(el); }
     photoShown = false;
     de.classList.remove('gal-photo');
     paintPosterCap();                           // 换回天气照片的署名（画出来的那套没有署名，就空着）
+    if (running() && !night) refreshScene(true);
   }
   function paintSlide(sl, res) {
     const next = byId('galLayer' + (1 - layerNo)), cur = byId('galLayer' + layerNo);
     clearTimeout(clearT);
     clearLayer(next);
+    next.classList.remove('on', 'leaving');
     const W = innerWidth, H = innerHeight;
-    const box = document.createElement('div');
-    box.className = 'gal-kb';
-    if (pSet.ken_burns !== false) {
-      box.classList.add(kbFlip ? 'kb-out' : 'kb-in');
-      box.style.animationDuration = `${Math.round(intervalMs() / 1000) + 3}s`;
-      kbFlip = !kbFlip;
-    }
     const x = res[0];
     let fit = sl.mode;
     if (fit !== 'cover' && fit !== 'blur') fit = cropFrac(x.w, x.h, W, H) <= COVER_CROP ? 'cover' : 'blur';
     if (fit === 'blur') {
       let c = null;
       try { c = typeof pfMakeBackdrop === 'function' ? pfMakeBackdrop(x.img, W, H) : null; } catch (_) {}
-      if (c) { c.className = 'gal-blur'; box.appendChild(c); }
+      // Keep static blur canvas outside .gal-kb so Adreno 506 does not transform-composite the full-screen canvas every frame.
+      if (c) { c.className = 'gal-blur'; next.appendChild(c); }
+    }
+    const box = document.createElement('div');
+    box.className = 'gal-kb' + (fit === 'blur' && H > W ? ' kb-port-contain' : '');
+    if (pSet.ken_burns !== false) {
+      box.classList.add(kbFlip ? 'kb-out' : 'kb-in');
+      box.style.animationDuration = `${Math.round(intervalMs() / 1000) + 3}s`;
+      kbFlip = !kbFlip;
     }
     x.img.className = 'gal-img ' + (fit === 'blur' ? 'contain' : 'cover');
     x.img.alt = '';
     box.appendChild(x.img);
     next.appendChild(box);
     void next.offsetWidth;
+    if (photoShown) { cur.classList.remove('on'); cur.classList.add('leaving'); }
     next.classList.add('on');
-    cur.classList.remove('on');
     layerNo = 1 - layerNo;
     photoShown = true;
-    clearT = setTimeout(() => { clearT = 0; clearLayer(cur); if (photoShown) de.classList.add('gal-photo'); }, 1700);
+    shownId = String((sl.items[0] || {}).id || '');
+    clearTimeout(goneT); goneT = 0;
+    clearT = setTimeout(() => {
+      clearT = 0;
+      cur.classList.remove('on', 'leaving');
+      clearLayer(cur);
+      if (photoShown) {
+        de.classList.add('gal-photo');
+        // Free ~10 MB weather poster bitmap & weather FX while photos cover the screen.
+        clearPoster();
+        byId('galFx').innerHTML = '';
+        sceneKey = '';
+      }
+    }, 1700);
     paintCaption(sl);
   }
   function paintCaption(sl) {
@@ -1012,6 +1142,6 @@ html[data-theme="light"]:not(.gal-night) .gal-h-wx { background: rgba(250,248,24
     scene: (kind, period) => { sceneOverride = kind || period ? { kind: kind || '', period: period || '' } : null; refreshScene(true); },
     state: () => ({ active, uiOn, night, backdrop, photos: photos.length, photoShown, scene: sceneKey, poster: wxSlot }),
   };
-  new MutationObserver(() => setActive(de.dataset.homeTheme === THEME_ID)).observe(de, { attributes: true, attributeFilter: ['data-home-theme'] });
-  setActive(de.dataset.homeTheme === THEME_ID);
-})();
+  try { setActive(de.dataset.homeTheme === THEME_ID); }
+  finally { part.cleanup(() => setActive(false)); }
+};

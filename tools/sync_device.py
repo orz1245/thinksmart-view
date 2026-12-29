@@ -75,9 +75,9 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
         "thinksmart_http.py", "thinksmart_plugins.py", "thinksmart_themes.py", "thinksmart_photos.py",
         "thinksmart_ota.py", "thinksmart_deps.py", "thinksmart_tz.py", "thinksmart_muse_policy.py", "thinksmart_muse_ops.py", "thinksmart_muse_storage.py",
         "thinksmart_subsonic.py", "thinksmart_fnmusic.py", "thinksmart_smb_music.py",
-        "thinksmart_muse_family.py", "thinksmart_muse_library.py", "thinksmart_muse_inbox.py", "thinksmart_pdf_vendor.zip",
+        "thinksmart_muse_family.py", "thinksmart_muse_library.py", "thinksmart_muse_rooms.py", "thinksmart_muse_inbox.py", "thinksmart_pdf_vendor.zip",
         "thinksmart_smb_vendor.zip", "thinksmart_wakeword.py", "thinksmart_wakeword_pinyin.txt",
-        "thinksmart_study_local.py", "thinksmart_chat.py",
+        "thinksmart_study_local.py", "thinksmart_chat.py", "thinksmart_kuma.py", "thinksmart_market.py",
     })
 
     def _is_junk(p: Path) -> bool:
@@ -86,6 +86,9 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
 
     def add_file(mod: str, lp: Path, rp: str, owner: str = "root", mode: int = 0o644, *, required_by=()):
         if selected_modules and mod not in selected_modules and not any(m in selected_modules for m in required_by):
+            return
+        if (rp in ("/etc/thinksmart-display", "/etc/thinksmart-hardware.json") or rp.startswith("/etc/thinksmart-display/")
+                or (rp.startswith("/etc/systemd/system/thinksmart-kiosk.service.d/zz-view-tone-") and rp.endswith(".conf"))):
             return
         if _is_junk(lp):
             return
@@ -155,7 +158,8 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
 
     # 3. home
     add_file("home", DEV_DIR / "home/thinksmart-home.py", "/usr/local/bin/thinksmart-home.py", "root", 0o755)
-    add_tree("home", DEV_DIR / "home/web", "/usr/local/share/thinksmart-home", "root")
+    add_tree("home", DEV_DIR / "home/web", "/usr/local/share/thinksmart-home", "root", skip_prefixes=("muse-room.js",))
+    add_file("home", DEV_DIR / "home/web/muse-room.js", "/usr/local/share/thinksmart-home/muse-room.js", "root", 0o644, required_by=("admin",))
 
     # 4. qqmusic
     add_file("qqmusic", DEV_DIR / "qqmusic/thinksmart-qqmusic.py", "/usr/local/bin/thinksmart-qqmusic.py", "root", 0o755)
@@ -183,6 +187,7 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
     add_tree("admin", DEV_DIR / "admin/web", "/usr/local/share/thinksmart-admin", "root")
 
     # 10. kiosk
+    consumers = {"thinksmart_display.py": ("client", "admin", "monitor", "intercom", "study", "system", "configs"), "idle-blanker.py": ("client",)}
     for fn, mode in (
         ("thinksmart-kiosk.py", 0o755),
         ("thinksmart-kiosk-app", 0o755),
@@ -193,17 +198,24 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
         ("thinksmart_spectrum.py", 0o644),
         ("diagnose-wake.sh", 0o755),
     ):
-        add_file("kiosk", DEV_DIR / "kiosk" / fn, f"/usr/local/bin/{fn}", "root", mode)
+        add_file("kiosk", DEV_DIR / "kiosk" / fn, f"/usr/local/bin/{fn}", "root", mode, required_by=consumers.get(fn, ()))
     add_tree("kiosk", DEV_DIR / "kiosk/web", "/usr/local/share/thinksmart-kiosk", "root")
     # preloaded into Weston by thinksmart-kiosk-session
     add_file("kiosk", DEV_DIR / "prebuilt/arm64/libweston_frametime.so", "/usr/local/lib/libweston_frametime.so", "root", 0o755)
     add_file("kiosk", DEV_DIR / "prebuilt/arm64/libthinksmart_spectrum.so", "/usr/local/lib/libthinksmart_spectrum.so", "root", 0o755)
 
     # 11. system
+    add_file("system", DEV_DIR / "prebuilt/arm64/libview_profile_7504d4d4398c83e3.so", "/usr/local/lib/libview_profile_7504d4d4398c83e3.so", "root", 0o755)
     for p in sorted((DEV_DIR / "system/bin").glob("*")):
         mode = 0o644 if p.name in _lib_files_644 else 0o755
         # A partial update must also work on devices predating the shared chat helper.
         consumers = ("admin", "hub", "study", "tutor") if p.name == "thinksmart_chat.py" else ()
+        if p.name == "thinksmart_market.py":
+            consumers = ("home",)
+        if p.name == "thinksmart_kuma.py":
+            consumers = ("admin", "monitor")
+        if p.name == "thinksmart_muse_rooms.py":
+            consumers = ("home", "client", "hub", "admin")
         add_file("system", p, f"/usr/local/bin/{p.name}", "root", mode, required_by=consumers)
     for p in sorted((DEV_DIR / "system/sbin").glob("*")):
         add_file("system", p, f"/usr/local/sbin/{p.name}", "root", 0o755)
@@ -233,12 +245,13 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
         elif rel.startswith("user-pipewire/"):
             add_file("configs", p, f"/home/ubuntu/.config/pipewire/{rel[len('user-pipewire/'):]}", "ubuntu", 0o644)
 
-    # 13. tests
-    for p in sorted((DEV_DIR / "tests").glob("test_*.py")):
-        add_file("tests", p, f"/opt/thinksmart-addons/{p.name}", "root", 0o755)
+    # 13. tests (a 10-inch screen has a 4 GB chip: it gets them only with --modules tests)
+    hw_norm = str(hardware_model or "cd-18781y").strip().lower()
+    if hw_norm != "sd-x501f" or "tests" in (selected_modules or ()):
+        for p in sorted((DEV_DIR / "tests").glob("test_*.py")):
+            add_file("tests", p, f"/opt/thinksmart-addons/{p.name}", "root", 0o755)
 
     # 14. hardware model overlay (e.g. device/hardware/sd-x501f/)
-    hw_norm = str(hardware_model or "cd-18781y").strip().lower()
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", hw_norm):
         hw_dir = DEV_DIR / "hardware" / hw_norm
         if hw_dir.is_dir():
@@ -272,6 +285,13 @@ def collect_module_files(selected_modules=None, hardware_model: str = "cd-18781y
                     sub = rel[len("firmware/"):]
                     add_file("configs", p, f"/usr/lib/firmware/{sub}", "root", 0o644)
 
+    if any(item["remote_path"] == "/usr/local/bin/thinksmart-airplay.py" for item in items):
+        # Use the same paired-file check as OTA, including system-only syncs.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sync_ota", REPO_ROOT / "device/system/bin/thinksmart_ota.py")
+        ota = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ota)
+        ota.check_airplay_bundle(items)
     return items
 
 
@@ -324,6 +344,23 @@ def ssh_python(host: str, key: str, script: str, timeout: int = 180, port: int =
     return subprocess.run(cmd, input=script, capture_output=True, text=True, timeout=timeout)
 
 
+# The host does not know which paths the individual target has calibrated.
+# Use the installed policy for both the diff and the write, including partial sync.
+_REMOTE_AV_POLICY = """av_policy = None
+local_av = frozenset()
+if os.path.isfile('/usr/local/bin/thinksmart_ota.py'):
+    import sys
+    if '/usr/local/bin' not in sys.path:
+        sys.path.insert(0, '/usr/local/bin')
+    try:
+        import thinksmart_ota as av_policy
+    except Exception:
+        av_policy = None
+if av_policy is not None and os.path.isfile('/etc/thinksmart-display/preserve-av.json') and hasattr(av_policy, 'local_av_paths'):
+    local_av = av_policy.local_av_paths()
+"""
+
+
 def cmd_diff(host: str, key: str, items: list[dict], prune_mods=None, port: int = 0) -> tuple[list[dict], list[dict]]:
     if prune_mods is None:
         prune_mods = {'client', 'hub', 'monitor'}
@@ -333,7 +370,8 @@ def cmd_diff(host: str, key: str, items: list[dict], prune_mods=None, port: int 
     monitor_keep = [it["remote_path"] for it in items if it["remote_path"].startswith("/usr/local/share/thinksmart-monitor/")]
     remote_sc = (
         "import hashlib, json, os\n"
-        f"paths = {json.dumps(list(req_map.keys()))}\n"
+        + _REMOTE_AV_POLICY
+        + f"paths = {json.dumps(list(req_map.keys()))}\n"
         f"prune_client = {'client' in prune_mods}\n"
         f"prune_hub = {'hub' in prune_mods}\n"
         f"prune_monitor = {'monitor' in prune_mods}\n"
@@ -383,15 +421,18 @@ def cmd_diff(host: str, key: str, items: list[dict], prune_mods=None, port: int 
         "                fp = os.path.join(dp, fn).replace('\\\\', '/')\n"
         "                if fp not in monitor_keep and not os.path.islink(fp):\n"
         "                    stale.append({'module': 'monitor', 'remote_path': fp})\n"
-        "print(json.dumps({'hashes': res, 'stale': sorted(stale, key=lambda x: x['remote_path'])}))\n"
+        "print(json.dumps({'hashes': res, 'local_av': sorted(local_av), 'stale': sorted(stale, key=lambda x: x['remote_path'])}))\n"
     )
     r = ssh_python(host, key, remote_sc, timeout=60, port=port, sudo=_needs_sudo(host))
     if r.returncode != 0:
         raise RuntimeError(f"SSH diff failed: {r.stderr}")
     payload = json.loads(r.stdout.strip())
     remote_hashes = payload["hashes"]
+    local_av = set(payload.get("local_av", ()))
     diffs = []
     for it in items:
+        if it["remote_path"] in local_av:
+            continue
         rh = remote_hashes.get(it["remote_path"])
         if rh != it["sha256"]:
             diffs.append({**it, "status": "missing" if rh is None else "modified"})
@@ -1233,6 +1274,9 @@ import base64, contextlib, hashlib, io, json, os, pwd, shutil, subprocess, sys, 
 
 MANIFEST = {repr(manifest)}
 STALE = {repr(stale)}
+{_REMOTE_AV_POLICY}
+MANIFEST = [m for m in MANIFEST if m['remote_path'] not in local_av]
+STALE = [m for m in STALE if m['remote_path'] not in local_av]
 TAR_B64 = '{b64}'
 DO_VERIFY = {bool(do_verify)}
 SYNC_META = {repr(sync_meta)}
@@ -1305,12 +1349,13 @@ need_wake_restart = any(
     for m in MANIFEST
 )
 need_prox_restart = any(
-    m['remote_path'] == '/usr/local/bin/vcnl4200-proximity-daemon.py'
+    m['remote_path'] in ('/usr/local/bin/vcnl4200-proximity-daemon.py', '/usr/local/bin/thinksmart_display.py')
     or m['remote_path'].endswith('/vcnl4200-proximity-daemon.service')
     for m in MANIFEST
 )
 need_airplay_restart = any(
-    m['remote_path'] in ('/usr/local/bin/thinksmart-airplay.py', '/usr/local/sbin/thinksmart-airplay-tune')
+    m['remote_path'] in ('/usr/local/bin/thinksmart-airplay.py', '/usr/local/sbin/thinksmart-airplay-tune', '/usr/local/bin/thinksmart_display.py')
+    or m['remote_path'].startswith('/usr/local/lib/libview_profile_')
     or m['remote_path'].endswith('/thinksmart-airplay.service')
     for m in MANIFEST
 )
@@ -1330,6 +1375,7 @@ need_muse_restart = any(
         '/etc/systemd/system/thinksmart-muse-storage.service',
         '/usr/local/sbin/thinksmart-muse-ctl',
         '/usr/local/sbin/thinksmart-muse-run',
+        '/usr/local/bin/thinksmart_muse_rooms.py',
         '/etc/musegadget/device_guide.md',
     )
     or m['remote_path'].startswith('/etc/musegadget/commands.d/')
@@ -1368,18 +1414,21 @@ _SHARED_LIB_MODS = {{
     '/usr/local/bin/thinksmart_ota.py': {{'client', 'admin'}},
     '/usr/local/bin/thinksmart_deps.py': set(),
     '/usr/local/bin/thinksmart_photos.py': {{'home', 'admin'}},
-    '/usr/local/bin/thinksmart_themes.py': {{'home', 'admin'}},
+    '/usr/local/bin/thinksmart_themes.py': {{'home', 'admin', 'study', 'tutor'}},
     '/usr/local/bin/thinksmart_tz.py': {{'home', 'client', 'hub', 'study', 'monitor', 'admin', 'qqmusic', 'intercom'}},
-    '/usr/local/bin/thinksmart_plugins.py': {{'home', 'client', 'intercom', 'admin', 'tutor', 'hub'}},
-    '/usr/local/bin/thinksmart_muse_policy.py': {{'client', 'admin'}},
+    '/usr/local/bin/thinksmart_plugins.py': {{'home', 'client', 'intercom', 'admin', 'tutor', 'hub', 'qqmusic'}},
+    '/usr/local/bin/thinksmart_muse_policy.py': {{'client', 'admin', 'hub'}},
     '/usr/local/bin/thinksmart_muse_ops.py': {{'client', 'admin'}},
     '/usr/local/bin/thinksmart_muse_storage.py': {{'client', 'admin'}},
+    '/usr/local/bin/thinksmart_muse_rooms.py': {{'home', 'client', 'hub', 'admin'}},
     '/usr/local/bin/thinksmart_muse_inbox.py': {{'client'}},
     '/usr/local/bin/thinksmart_muse_family.py': {{'client', 'admin'}},
     '/usr/local/bin/thinksmart_muse_library.py': {{'client', 'admin'}},
     '/usr/local/bin/thinksmart_pdf_vendor.zip': {{'client'}},
-    '/usr/local/bin/thinksmart_display.py': {{'client', 'home', 'study', 'monitor'}},
+    '/usr/local/bin/thinksmart_display.py': {{'client', 'home', 'study', 'monitor', 'admin', 'intercom'}},
     '/usr/local/bin/thinksmart_study_local.py': {{'study'}},
+    '/usr/local/bin/thinksmart_market.py': {{'home'}},
+    '/usr/local/bin/thinksmart_kuma.py': {{'admin', 'monitor'}},
     '/usr/local/bin/thinksmart_chat.py': {{'admin', 'hub', 'study', 'tutor'}},
     '/usr/local/bin/thinksmart_study_worker.py': {{'study'}},
     '/usr/local/bin/thinksmart_wakeword.py': {{'client', 'admin'}},
@@ -1503,6 +1552,10 @@ if MANIFEST or STALE:
         try:
             with tarfile.open(fileobj=io.BytesIO(base64.b64decode(TAR_B64)), mode='r:gz') as tf:
                 tf.extractall(work)
+            from pathlib import Path
+            if av_policy is not None and hasattr(av_policy, 'check_av_compatibility'):
+                for item in MANIFEST:
+                    av_policy.check_av_compatibility(item['remote_path'], Path(work) / item['arc'])
             for item in MANIFEST:
                 sp = os.path.join(work, item['arc'])
                 rp = item['remote_path']
@@ -1607,11 +1660,28 @@ if MANIFEST or STALE:
         os.makedirs(muse_dir, mode=muse_mode, exist_ok=True)
         os.chown(muse_dir, UID_U, muse_gid)
         os.chmod(muse_dir, muse_mode)
-        for fname, fmode in (('.inbox.lock', 0o660), ('inbox.json', 0o664)):
+        import stat as _stat
+        _inbox_names = ['.inbox.lock', 'inbox.json']
+        try:
+            _inbox_names.extend(
+                fn for fn in os.listdir(muse_dir)
+                if fn.startswith('inbox-') and fn.endswith('.json')
+            )
+        except OSError:
+            pass
+        for fname in _inbox_names:
             fp = os.path.join(muse_dir, fname)
-            if os.path.isfile(fp) and not os.path.islink(fp):
-                os.chown(fp, UID_U, muse_gid)
-                os.chmod(fp, fmode)
+            try:
+                fd_m = os.open(fp, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+            except OSError:
+                continue
+            try:
+                st_m = os.fstat(fd_m)
+                if _stat.S_ISREG(st_m.st_mode) and st_m.st_uid in (0, UID_U):
+                    os.fchown(fd_m, UID_U, GID_U)
+                    os.fchmod(fd_m, 0o600)
+            finally:
+                os.close(fd_m)
 
     def _is_mnt_path(p):
         try:
@@ -1699,10 +1769,19 @@ if MANIFEST or STALE:
         want_set.add('intercom')
     restart_mods = [m for m in MOD_ORDER if m in want_set] + sorted(want_set - set(MOD_ORDER))
     intercom_active = os.path.exists(f'/run/user/{{UID_U}}/intercom-call-active')
+    muse_voice_active = run(['systemctl', 'is-active', 'thinksmart-muse-voice.service'], check=False).stdout.strip() == 'active'
     if intercom_active:
         print('  [defer] Active intercom call detected; skipping call-sensitive service restarts')
+    if muse_voice_active:
+        print('  [defer] Active Muse voice call detected; deferring musegadget/client restarts')
+    if (need_muse_restart or _muse_shared_fresh_mnt) and not muse_voice_active:
+        if (run(['systemctl', 'is-active', 'musegadget.service'], check=False).stdout.strip() == 'active'
+                and run(['systemctl', 'is-active', 'thinksmart-muse-pair.service'], check=False).stdout.strip() != 'active'):
+            run(['systemctl', 'restart', 'musegadget.service'])
     for mod in restart_mods:
         if intercom_active and mod in ('intercom', 'client'):
+            continue
+        if muse_voice_active and mod == 'client':
             continue
         spec = MOD_RESTARTS.get(mod)
         if not spec:
@@ -1726,7 +1805,7 @@ if MANIFEST or STALE:
         if restarted and mod in MOD_PORTS:
             _wait_port(MOD_PORTS[mod])
 
-    if need_kiosk_reload and not intercom_active and not os.path.exists(f'/run/user/{{UID_U}}/uxplay-mirroring-active'):
+    if need_kiosk_reload and not intercom_active and not muse_voice_active and not os.path.exists(f'/run/user/{{UID_U}}/uxplay-mirroring-active'):
         if run(['systemctl', 'is-active', 'thinksmart-kiosk.service'], check=False).stdout.strip() == 'active':
             run(['systemctl', 'restart', 'thinksmart-kiosk.service'])
     if need_blanker_restart:
@@ -1754,7 +1833,7 @@ if MANIFEST or STALE:
     if need_prox_restart:
         if run_u(['systemctl', '--user', 'is-active', 'vcnl4200-proximity-daemon.service'], check=False).stdout.strip() == 'active':
             run_u(['systemctl', '--user', 'restart', 'vcnl4200-proximity-daemon.service'])
-    if need_airplay_restart:
+    if need_airplay_restart and not intercom_active:
         if (not os.path.exists(f'/run/user/{{UID_U}}/uxplay-mirroring-active')
                 and not os.path.exists(f'/run/user/{{UID_U}}/uxplay-audio-active')
                 and run_u(['systemctl', '--user', 'is-active', 'thinksmart-airplay.service'], check=False).stdout.strip() == 'active'):
@@ -1765,10 +1844,6 @@ if MANIFEST or STALE:
     if need_usb_wd_restart:
         if run(['systemctl', 'is-active', 'thinksmart-usb-watchdog.service'], check=False).stdout.strip() == 'active':
             run(['systemctl', 'restart', 'thinksmart-usb-watchdog.service'])
-    if need_muse_restart or _muse_shared_fresh_mnt:
-        if (run(['systemctl', 'is-active', 'musegadget.service'], check=False).stdout.strip() == 'active'
-                and run(['systemctl', 'is-active', 'thinksmart-muse-pair.service'], check=False).stdout.strip() != 'active'):
-            run(['systemctl', 'restart', 'musegadget.service'])
     if os.path.isfile('/usr/local/sbin/thinksmart-oom-protect'):
         run(['/usr/local/sbin/thinksmart-oom-protect'], check=False)
 

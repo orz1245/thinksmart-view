@@ -13,6 +13,8 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -145,9 +147,8 @@ class KeepWhatThePageNoLongerShowsTests(base.Base):
                     'sherpa': {'model_dir': SENSE}, 'doubao': {'auth_mode': 'appid', 'appid': '', 'resource_id': '', 'access_token': '', 'api_key': ''},
                     'hotwords': '演示词', 'corrections': '小智 = 小志'},
             'vad': {'silence_ms': 650},
-            'session': {'no_voice_close_sec': 95, 'exit_commands': '退下，回见', 'end_prompt_enabled': True, 'end_prompt_reply': '回见', 'end_prompt_prompt': '用一句话告别',
-                        'enable_greeting': False, 'system_error_response': '演示：出错了'},
-            'wakeup': {'wake_words': CLIENT['wake_words'], 'kws_threshold': 0.31, 'follow_up_seconds': 13, 'wake_sound': 'chime', 'wake_verify': 'hub'},
+            'session': {'exit_commands': '退下，回见', 'enable_greeting': False, 'system_error_response': '演示：出错了'},
+            'wakeup': {'wake_words': CLIENT['wake_words'], 'kws_threshold': 0.31, 'follow_up_seconds': 13, 'wake_sound': 'chime', 'wake_verify': 'hub', 'wake_local_verify': True},
         }
 
     async def test_model_page(self):
@@ -190,6 +191,35 @@ class KeepWhatThePageNoLongerShowsTests(base.Base):
         self.assertEqual(changes(before, self.hub()), {})
         self.assertEqual(json.loads(A.CLIENT_CFG.read_text()), CLIENT)      # 识别增益、热词权重这些都在
 
+    async def test_the_check_before_waking(self):
+        async def shown():
+            return (await (await self.client.get('/admin/api/settings')).json())['voice']['wakeup']
+
+        async def save(**patch):
+            self.posts.clear()
+            body = self.voice_body()
+            body['wakeup'].pop('wake_verify')
+            body['wakeup'].update(patch)
+            await self.save('voice', body)
+            return json.loads(A.CLIENT_CFG.read_text()), [b['values'] for p, b in self.posts if p == '/api/settings']
+
+        w = await shown()
+        self.assertEqual((w['wake_local_verify'], w['wake_local_words']), (True, ['你好小智', '你好缪斯']))
+        self.assertEqual((w['wake_verify'], w['wake_custom_verify']), ('hub', True))
+        for old in ('muse', 'off', 0, 'true'):
+            A.CLIENT_CFG.write_text(json.dumps({**CLIENT, 'wake_local_verify': old}, ensure_ascii=False), encoding='utf-8')
+            self.assertIs((await shown())['wake_local_verify'], True)
+            stored, posted = await save(wake_local_verify=False)
+            self.assertEqual((stored['wake_local_verify'], posted), (old, []))
+        for on in (False, True, False):
+            stored, posted = await save(wake_custom_verify=on)
+            self.assertIs(stored['wake_custom_verify'], on)
+            self.assertEqual(stored['wake_verify'], '')
+            self.assertIs(posted[0]['wake_custom_verify'], on)
+            self.assertNotIn('wake_local_verify', posted[0])
+            self.assertIs((await shown())['wake_custom_verify'], on)
+            self.assertEqual((await save(wake_custom_verify=on))[1], [])
+
     async def test_voice_kinds_without_a_card_keep_working(self):
         """火山、硅基没有卡片了：正在用它们的大屏存别的设置，声音方案和密钥都不动；没在用的不能凭空切过去。"""
         for kind in ('HuoshanDoubleStreamTTSV2', 'CosyVoiceSiliconflow'):
@@ -231,6 +261,11 @@ class KeepWhatThePageNoLongerShowsTests(base.Base):
         for v, ok in (('en-US-JennyNeural', True), ('zh-CN-XiaoxiaoNeural', True), ('zh-CN-liaoning-XiaobeiNeural', True), ('x"; rm', False), ('Jenny', False), ('en-US-JennyNeural\n', False), ('', False)):
             self.assertEqual(A.edge_voice_ok(v), ok, v)
 
+    async def test_weather_tabs_only_preserve_custom_plugins_and_other_apis(self):
+        before = self.hub()
+        await self.save('apis', {'qweather': {'extra_cities': ['北京', '深圳']}})
+        self.assertEqual(changes(before, self.hub()), {})
+
     async def test_weather_search_and_skills(self):
         before = self.hub()
         body = {
@@ -259,6 +294,58 @@ class KeepWhatThePageNoLongerShowsTests(base.Base):
         self.assertEqual([p for p, _ in self.posts], ['/api/alarm-tone', '/api/screen-off'])
         self.assertEqual(json.loads(A.CLIENT_CFG.read_text()), {**CLIENT, 'alarm_tone': 'marimba'})
 
+    async def test_independent_idle_forms_preserve_each_other_and_legacy_values(self):
+        sv = dict(enabled=False, minutes=2, style='muse', night_skip=True)
+        A.CLIENT_CFG.write_text(json.dumps({**CLIENT, 'screensaver': sv}))
+        night = dict(scheduled=True, start='23:16', end='06:40', wake_at_end=False)
+        result = await self.save('device', {'screen_off': night})
+        self.assertEqual(self.posts, [('/api/screen-off', night)])
+        self.assertEqual(result['device']['screen_off'], {**CLIENT['screen_off'], **night})
+        self.assertEqual(json.loads(A.CLIENT_CFG.read_text())['screensaver'], sv)
+        day = dict(brightness=0, brightness_mode='custom', start='06:40', end='23:16', scheduled=True)
+        result = await self.save('device', {'screensaver': day})
+        self.assertEqual(self.posts[-1], ('/api/screensaver', day))
+        self.assertEqual(result['device']['screensaver']['brightness'], 0)
+        self.assertFalse(result['device']['screensaver']['enabled'])
+        await self.save('device', {'screen_off': {'minutes': 3}})
+        data = json.loads(A.CLIENT_CFG.read_text())
+        self.assertEqual(data['screensaver'], {**sv, **day})
+        self.assertEqual(data['screen_off'], dict(**night, enabled=False, minutes=3))
+        self.assertEqual(data['alarm_tone'], CLIENT['alarm_tone'])
+        self.assertEqual(data['bluetooth'], CLIENT['bluetooth'])
+        sent = self.posts.copy()
+        for bad in ({'screensaver': {'brightness': -1}}, {'screen_off': {'start': '24:00'}},
+                    {'screen_off': {'end': '23:16'}}, {'screen_off': {'minutes': True}},
+                    {'screen_off': {'minutes': 10}, 'screensaver': {'scheduled': 'false'}}):
+            await self.save('device', bad, status=400)
+        self.assertEqual(self.posts, sent)
+        self.assertEqual(json.loads(A.CLIENT_CFG.read_text()), data)
+
+    async def test_offline_screen_patch_preserves_unreadable_file(self):
+        for broken in (b'{"partial":', b'[]'):
+            A.CLIENT_CFG.write_bytes(broken)
+            with self.assertRaises(A.ApiError):
+                A.write_client_cfg_patch({'screen_off': {'minutes': 3}})
+            self.assertEqual(A.CLIENT_CFG.read_bytes(), broken)
+
+    async def test_concurrent_screen_edit_keeps_the_other_end_of_the_window(self):
+        async def late_ack(req):
+            # The device has saved the end time since the browser loaded. No
+            # rule in the reply, so the offline merge runs under the file lock.
+            if req.method != 'POST':
+                return web.json_response({}, status=404)
+            cfg = json.loads(A.CLIENT_CFG.read_text())
+            cfg['screen_off'].update(scheduled=True, end='07:05')
+            A.CLIENT_CFG.write_text(json.dumps(cfg))
+            return web.json_response({'ok': True})
+
+        app = web.Application()
+        app.router.add_route('*', '/{tail:.*}', late_ack)
+        A.CLIENT_API = await self.fake(app)
+        await self.save('device', {'screen_off': {'start': '23:30'}})
+        rule = json.loads(A.CLIENT_CFG.read_text())['screen_off']
+        self.assertEqual(rule, {**CLIENT['screen_off'], 'start':'23:30', 'end':'07:05', 'scheduled':True})
+
     async def test_music_cache_size_is_left_to_the_music_service(self):
         await self.save('extra', {'action': 'qq_quality', 'quality_level': 'hq', 'play_mode': 'shuffle', 'radio_audio_mode': 'voice', 'wake': False, 'wake_time': '07:10'})
         sent = dict(self.posts)
@@ -273,12 +360,22 @@ class KeepWhatThePageNoLongerShowsTests(base.Base):
         self.assertEqual(h['ASR']['SherpaXASR']['num_threads'], 2)
 
     async def test_screensaver_preview_style(self):
-        for style, status in (('flip', 200), ('classic', 200), ('photo', 200), ('nope', 400)):
+        for style, status in (('flip', 200), ('classic', 200), ('photo', 200), ('black', 200),
+                              ('muse', 200), ('market', 200), ('nope', 400)):
             self.posts.clear()
             r = await self.client.post('/admin/api/photos/control', json={'action': 'preview_screensaver', 'style': style}, headers=self.hdr())
             self.assertEqual(r.status, status, f'{style} {await r.text()}')
             sent = [b for p, b in self.posts if p == '/api/screensaver/preview']
             self.assertEqual(sent, [{'style': style}] if status == 200 else [])
+            self.assertNotIn('/api/screensaver/wake', [path for path, _ in self.posts])
+
+    async def test_photo_shortcut_rejects_malformed_saver_settings(self):
+        for edit in ({'enabled': 'false'}, {'minutes': True}, {'minutes': 30}):
+            self.posts.clear()
+            r = await self.client.post('/admin/api/photos/control',
+                json={'action':'set_screensaver', 'style':'flip', **edit}, headers=self.hdr())
+            self.assertEqual(r.status, 400)
+            self.assertFalse(self.posts)
 
     async def test_one_restart_button_restarts_both(self):
         calls, st = [], {'state': 'idle', 'hub': 200}
@@ -322,6 +419,49 @@ class PageTests(unittest.TestCase):
         cls.html = ADMIN_HTML.read_text(encoding='utf-8')
         cls.js = '\n'.join(re.findall(r'<script[^>]*>([\s\S]*?)</script>', cls.html))
         cls.markup = re.sub(r'<script[^>]*>[\s\S]*?</script>|<style[^>]*>[\s\S]*?</style>', '', cls.html)
+
+    @unittest.skipUnless(shutil.which('node'), '需要 Node 执行网页表单')
+    def test_idle_note_matches_actual_overlap_on_both_pages(self):
+        path = DEV / 'xiaozhi-client/web/v2/settings_base.js'
+        if not path.is_file():
+            path = Path('/opt/thinksmart/client/current/web/v2/settings_base.js')
+        def note(text):
+            return text.split('function idleTimingNote(', 1)[1].split('\n}', 1)[0]
+        self.assertEqual(note(self.js), note(path.read_text()))
+        source = 'function idleTimingNote(' + note(self.js) + '\n}\n'
+        probe = source + '''
+        const sv = { enabled:true, scheduled:true, start:'06:30', end:'23:30', minutes:3 };
+        const off = { enabled:true, scheduled:true, start:'23:30', end:'06:30', minutes:3 };
+        for (const s of [sv, {...sv,end:'23:31'}, {...sv,minutes:2,scheduled:false},
+                         {...sv,start:'23:50',end:'05:00'}, {...sv,enabled:false}])
+          console.log(idleTimingNote(s,off));
+        '''
+        result = subprocess.run(['node','-'],input=probe,check=True,text=True,capture_output=True,timeout=8)
+        disjoint, tie, earlier, midnight, disabled = result.stdout.splitlines()
+        self.assertIn('不重叠', disjoint)
+        self.assertIn('跳过屏保', tie)
+        self.assertIn('满 2 分钟显示屏保，满 3 分钟息屏', earlier)
+        self.assertIn('跳过屏保', midnight)
+        self.assertIn('23:30', disabled)
+
+    @unittest.skipUnless(shutil.which('node'), '需要 Node 执行网页表单')
+    def test_screen_save_sends_no_stale_audio_settings(self):
+        source = self.js[self.js.index('let initialDeviceControls ='):self.js.index('function syncMonitorForm()')]
+        js = """
+        const box = {devBtEn:{checked:true},devAlarmTone:{value:'coffee'},devAirplayEn:{checked:true}};
+        const $ = key => box[key];
+        const idleEdits = p => p === 'devScreenOff' ? {start:'23:30'} : {};
+        const cfgState = {device:{bluetooth:false,alarm_tone:'morning',airplay:false}};
+        """ + source + """
+        initialDeviceControls = readDeviceControls();
+        const idle = buildDevicePayload();
+        box.devAlarmTone.value = 'morning';
+        box.devBtEn.checked = false;
+        console.log(JSON.stringify([idle,buildDevicePayload()]));
+        """
+        result = subprocess.run(['node','-'], input=js, capture_output=True, text=True, timeout=8, check=True)
+        expected = {'screen_off': {'start': '23:30'}}
+        self.assertEqual(json.loads(result.stdout), [expected, {**expected, 'bluetooth': False, 'alarm_tone': 'morning'}])
 
     def test_one_list_of_pages(self):
         block = self.js[self.js.index('const CFG_PAGES = ['):]

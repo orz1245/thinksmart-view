@@ -25,6 +25,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 IN_REPO = (ROOT / 'system' / 'bin' / 'thinksmart_photos.py').is_file()
 sys.path.insert(0, str(ROOT / 'system' / 'bin') if IN_REPO else '/usr/local/bin')
+os.environ.setdefault('THINKSMART_PHOTOS_MIN_FREE_BYTES', str(32 << 20))      # /tmp is 128 MB on the 10-inch screen
 import thinksmart_photos as photos
 
 ALBUM = str(UUID(int=1))
@@ -461,7 +462,7 @@ class ImmichAdminTest(ImmichCase):
         self.assertTrue(saved['has_key'])
         self.assertNotIn(API_KEY, json.dumps(saved))
 
-        idle = SimpleNamespace(open_ws=set(), open_clash_reqs=set(), active_reqs=0, inflight_bytes={}, job=None)
+        idle = SimpleNamespace(open_ws=set(), open_clash_reqs=set(), active_reqs=0, inflight_bytes={}, job=None, limiter=self.admin.Limiter())
         self.assertFalse(self.admin._admin_busy(idle))
         reached, go_on = Event(), Event()
         fake.gate = lambda n: (reached.set(), go_on.wait(10)) if n == 3 else None
@@ -484,9 +485,10 @@ class ImmichAdminTest(ImmichCase):
         for action in ('sync', 'restore', 'nonsense'):
             with self.assertRaises(self.admin.ApiError):
                 self.call(action)
-        self.plugin_on = False
+        self.plugin_on = False                 # the page hides the photo part itself, as it does for /api/photos
+        self.assertFalse(self.call()['plugin_enabled'])
         with self.assertRaises(self.admin.ApiError):
-            self.call()
+            self.call('save', **login, album_id=ALBUM)
 
 
 @unittest.skipUnless(IN_REPO, 'reads the source tree')

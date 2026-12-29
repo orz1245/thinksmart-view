@@ -13,6 +13,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -72,6 +73,7 @@ _PROTECTED_EXACT_PATHS = frozenset({
 })
 _PROTECTED_PREFIXES = (
     '/etc/thinksmart-intercom/',
+    '/etc/thinksmart-display/',
     '/etc/mihomo/',
     '/var/lib/thinksmart-',
     '/var/lib/musegadget/',
@@ -82,6 +84,7 @@ _PROTECTED_PREFIXES = (
     '/etc/systemd/system/musegadget.service.d/',
     '/home/ubuntu/.config/thinksmart-',
     '/home/ubuntu/.local/share/thinksmart-client/',
+    '/home/ubuntu/.local/state/thinksmart-',
     '/home/ubuntu/xiaozhi-hub-server/main/xiaozhi-server/data/',
     '/home/ubuntu/xiaozhi-hub-server/main/xiaozhi-server/models/',
     '/home/ubuntu/xiaozhi-hub-server/main/xiaozhi-server/music/',
@@ -109,6 +112,8 @@ def backup_sort_key(path: Path) -> tuple[str, int]:
 def is_protected_user_path(remote_path: str) -> bool:
     """Return True if remote_path points to live user configuration, credentials, or mutable state."""
     rp = posixpath.normpath('/' + str(remote_path or '').lstrip('/'))
+    if rp.startswith('/etc/systemd/system/thinksmart-kiosk.service.d/zz-view-tone-') and rp.endswith('.conf'):
+        return True
     if rp in _PROTECTED_EXACT_PATHS:
         return True
     for pfx in _PROTECTED_PREFIXES:
@@ -417,6 +422,130 @@ def resolve_disk_path(remote_path: str, root_prefix: str = '') -> Path:
     return Path(root_prefix).resolve() / rp.lstrip('/')
 
 
+def check_airplay_bundle(items: list[dict], root_prefix: str | None = None) -> None:
+    """Validate the receiver and its versioned module before applying an update.
+
+    A partial sync without AirPlay is independent. Only an installation with
+    the single receiver needs the older-release guard. Explicit snapshot
+    recovery uses the rollback path, which restores the pair together.
+    """
+    receiver = '/usr/local/bin/thinksmart-airplay.py'
+    index = {entry['remote_path']: entry for entry in items}
+    libraries = {p for p in index if p.startswith('/usr/local/lib/libview_profile_')}
+    if receiver not in index:
+        if libraries:
+            raise RuntimeError('单入口投屏组件缺少配套接收程序')
+        return
+    script = index[receiver]
+    path = Path(script['local_path'])
+    if path.is_symlink() or not path.is_file():
+        raise RuntimeError('投屏程序文件无效')
+    data = path.read_bytes()
+    source = data.decode('utf-8')
+    match = re.search(r'^SINGLE_PROFILE_SHA256 = "([0-9a-f]{64})"$', source, re.M)
+    if not match:
+        if libraries or 'SINGLE_PROFILE' in source:
+            raise RuntimeError('单入口投屏组件缺少版本校验值')
+        if root_prefix is not None:
+            current = resolve_disk_path(receiver, root_prefix)
+            if current.is_file() and 'SINGLE_PROFILE =' in current.read_text(encoding='utf-8', errors='replace'):
+                raise RuntimeError('此版本会覆盖单入口投屏，请选择包含配套投屏组件的版本')
+        return
+    digest = match.group(1)
+    library = f'/usr/local/lib/libview_profile_{digest[:16]}.so'
+    entry = index.get(library)
+    if (libraries != {library} or not entry
+            or script['owner'] != 'root' or script['mode'] != 0o755
+            or hashlib.sha256(data).hexdigest() != script['sha256']
+            or f'SINGLE_PROFILE = "{library}"' not in source
+            or entry['owner'] != 'root' or entry['mode'] != 0o755
+            or entry['sha256'] != digest):
+        raise RuntimeError('单入口投屏程序与显示组件不匹配，已停止更新')
+    binary = Path(entry['local_path'])
+    if (binary.is_symlink() or not binary.is_file() or binary.stat().st_size > 160_000
+            or hashlib.sha256(binary.read_bytes()).hexdigest() != digest):
+        raise RuntimeError('单入口投屏组件校验失败，已停止更新')
+
+
+# Opt-in only. A local record may preserve these data files, never arbitrary
+# destinations or application code. Absence of a panel override is deliberate.
+AV_RECORD = '/etc/thinksmart-display/preserve-av.json'
+_AV_FIRMWARE = 'tas5805m_dsp_lenovo_sdx501f.bin'
+_AV_PATHS = frozenset({
+    '/usr/lib/firmware/' + _AV_FIRMWARE,
+    '/etc/modprobe.d/thinksmart-panel.conf',
+    '/home/ubuntu/.config/pipewire/pipewire.conf.d/10-thinksmart-rate.conf',
+    '/home/ubuntu/.config/pipewire/pipewire.conf.d/20-hifi-audio.conf',
+    '/home/ubuntu/.config/pipewire/pipewire-pulse.conf.d/20-hifi-audio.conf',
+    '/home/ubuntu/.config/pipewire/client.conf.d/20-hifi-audio.conf',
+    '/etc/wireplumber/main.lua.d/99-cd18781y-alsa.lua',
+    '/home/ubuntu/.config/wireplumber/main.lua.d/99-cd18781y-alsa.lua',
+    '/home/ubuntu/.config/wireplumber/bluetooth.lua.d/70-bt-hifi-direct.lua',
+})
+
+
+def local_av_paths(root_prefix: str = '') -> frozenset[str]:
+    """Read the opt-in from the destination, never from the package."""
+    record = resolve_disk_path(AV_RECORD, root_prefix)
+    try:
+        info = record.lstat()
+        directory = record.parent.lstat()
+        if (not stat.S_ISREG(info.st_mode) or not stat.S_ISDIR(directory.st_mode)
+                or info.st_size > 16384 or any(s.st_uid != 0 or s.st_mode & 0o022 for s in (info, directory))):
+            return frozenset()
+        cfg = json.loads(record.read_text(encoding='utf-8'))
+        hardware = json.loads(resolve_disk_path(DEFAULT_HARDWARE_CONF, root_prefix).read_text(encoding='utf-8'))
+        identity = resolve_disk_path('/etc/machine-id', root_prefix).read_text(encoding='ascii').strip()
+        if (not isinstance(cfg, dict) or type(cfg.get('version')) is not int or cfg['version'] != 1
+                or cfg.get('preserve') is not True or cfg.get('model') != 'sd-x501f'
+                or not isinstance(hardware, dict) or hardware.get('model') != 'sd-x501f'
+                or not re.fullmatch('[0-9a-f]{32}', identity)
+                or hashlib.sha256(identity.encode('ascii')).hexdigest() != cfg.get('machine_sha256')):
+            return frozenset()
+        hashes = cfg.get('sha256')
+        if not isinstance(hashes, dict):
+            return frozenset()
+        paths = _AV_PATHS.intersection(hashes)
+        if '/usr/lib/firmware/' + _AV_FIRMWARE in paths:
+            paths = paths.union({'/lib/firmware/' + _AV_FIRMWARE})
+        return paths
+    except (OSError, ValueError, RecursionError):
+        return frozenset()
+
+
+def check_av_compatibility(remote_path: str, source: Path, root_prefix: str = '') -> None:
+    """A pre-calibration release can ignore intact settings. Check before writing."""
+    remote_path = '/' + remote_path.lstrip('/')
+    if remote_path in ('/usr/local/bin/thinksmart_ota.py', OTA_CTL_SCRIPT):
+        if not local_av_paths(root_prefix):
+            return
+        required = ('local_av_paths(',)
+    elif remote_path == '/usr/local/bin/thinksmart-kiosk-session':
+        folder = resolve_disk_path('/etc/systemd/system/thinksmart-kiosk.service.d', root_prefix)
+        if not any(folder.glob('zz-view-tone-*.conf')):
+            return
+        text = source.read_text(encoding='utf-8')
+        if (text.count('[core]\n') != 1 or text.count('[output]\n') != 1
+                or 'icc_profile=' in text or 'color-management=' in text):
+            raise RuntimeError('新显示启动脚本与本机独立调色不兼容，已保留当前版本')
+        return
+    elif remote_path in ('/usr/local/bin/thinksmart_display.py', '/usr/local/bin/idle-blanker.py',
+                         '/usr/local/bin/screen-wake-daemon.py', '/usr/local/bin/vcnl4200-proximity-daemon.py',
+                         '/usr/local/bin/thinksmart-airplay.py', '/usr/local/bin/thinksmart-intercom.py'):
+        if not resolve_disk_path('/etc/thinksmart-display/calibration.json', root_prefix).is_file():
+            return
+        required = ('panel_backlight(',)
+        if remote_path.endswith('/thinksmart_display.py'):
+            required += ('panel_percent(', 'calibration.json')
+        if remote_path.endswith('/vcnl4200-proximity-daemon.py'):
+            required += ('raw_lux',)
+    else:
+        return
+    text = source.read_text(encoding='utf-8')
+    if not all(token in text for token in required):
+        raise RuntimeError(f'更新文件不支持本机音画校准，已保留当前版本 ({remote_path})')
+
+
 def _normalize_hardware_model(raw: object) -> str:
     val = str(raw or '').strip().lower()
     return val if _HARDWARE_MODEL_RE.fullmatch(val) else ''
@@ -471,23 +600,24 @@ def collect_device_manifest(dev_dir: Path, root_prefix: str = '', *, hardware_mo
     """Collect the canonical 13-module ThinkSmart manifest plus device/hardware/<model>/ overlay."""
     items: list[dict[str, object]] = []
     by_remote: dict[str, int] = {}
+    local_av = local_av_paths(root_prefix)
     dev_dir = Path(dev_dir)
     _LIB_FILES_644 = frozenset({
         'thinksmart_http.py', 'thinksmart_plugins.py', 'thinksmart_themes.py', 'thinksmart_photos.py',
         'thinksmart_ota.py', 'thinksmart_deps.py', 'thinksmart_tz.py', 'thinksmart_muse_policy.py',
         'thinksmart_muse_ops.py',
         'thinksmart_muse_storage.py', 'thinksmart_muse_family.py', 'thinksmart_muse_library.py',
-        'thinksmart_muse_inbox.py', 'thinksmart_pdf_vendor.zip',
+        'thinksmart_muse_rooms.py', 'thinksmart_muse_inbox.py', 'thinksmart_pdf_vendor.zip',
         'thinksmart_subsonic.py', 'thinksmart_fnmusic.py', 'thinksmart_smb_music.py',
         'thinksmart_smb_vendor.zip', 'thinksmart_wakeword.py', 'thinksmart_wakeword_pinyin.txt',
-        'thinksmart_study_local.py', 'thinksmart_chat.py',
+        'thinksmart_study_local.py', 'thinksmart_chat.py', 'thinksmart_kuma.py', 'thinksmart_market.py',
     })
 
     def _is_junk(p: Path) -> bool:
         return p.name == '.DS_Store' or p.name.startswith('._') or '.sync-conflict-' in p.name
 
     def add_file(mod: str, lp: Path, rp: str, owner: str = 'root', mode: int = 0o644) -> None:
-        if _is_junk(lp) or not lp.is_file() or is_protected_user_path(rp):
+        if _is_junk(lp) or not lp.is_file() or is_protected_user_path(rp) or rp in local_av:
             return
         data = lp.read_bytes()
         entry = {
@@ -594,6 +724,7 @@ def collect_device_manifest(dev_dir: Path, root_prefix: str = '', *, hardware_mo
     add_file('kiosk', dev_dir / 'prebuilt/arm64/libweston_frametime.so', '/usr/local/lib/libweston_frametime.so', 'root', 0o755)
     add_file('kiosk', dev_dir / 'prebuilt/arm64/libthinksmart_spectrum.so', '/usr/local/lib/libthinksmart_spectrum.so', 'root', 0o755)
 
+    add_file('system', dev_dir / 'prebuilt/arm64/libview_profile_7504d4d4398c83e3.so', '/usr/local/lib/libview_profile_7504d4d4398c83e3.so', 'root', 0o755)
     if (dev_dir / 'system/bin').is_dir():
         for p in sorted((dev_dir / 'system/bin').glob('*')):
             mode = 0o644 if p.name in _LIB_FILES_644 else 0o755
@@ -627,11 +758,11 @@ def collect_device_manifest(dev_dir: Path, root_prefix: str = '', *, hardware_mo
             elif rel.startswith('user-pipewire/'):
                 add_file('configs', p, f"/home/ubuntu/.config/pipewire/{rel[len('user-pipewire/'):]}", 'ubuntu', 0o644)
 
-    if (dev_dir / 'tests').is_dir():
+    hw_model = detect_hardware_model(root_prefix=root_prefix, explicit_model=hardware_model)
+    if (dev_dir / 'tests').is_dir() and hw_model != 'sd-x501f':  # 4 GB chip: no test files there
         for p in sorted((dev_dir / 'tests').glob('test_*.py')):
             add_file('tests', p, f'/opt/thinksmart-addons/{p.name}', 'root', 0o755)
 
-    hw_model = detect_hardware_model(root_prefix=root_prefix, explicit_model=hardware_model)
     hw_dir = dev_dir / 'hardware' / hw_model
     if hw_dir.is_dir():
         for p in sorted(hw_dir.rglob('*')):
@@ -665,6 +796,7 @@ def collect_device_manifest(dev_dir: Path, root_prefix: str = '', *, hardware_mo
                 # Use canonical /usr/lib/firmware/ (not /lib/firmware/) because /lib -> usr/lib is a symlink on usrmerge Linux
                 add_file('configs', p, f'/usr/lib/firmware/{sub}', 'root', 0o644)
 
+    check_airplay_bundle(items)
     return items
 
 

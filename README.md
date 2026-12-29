@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>把闲置的联想 ThinkSmart View，变成家里的 AI 语音桌面屏</b><br>
-  无线麦 · Meta Muse 联动 · 主题商店 · 语音助手 · 无损音乐 · AI 讲题
+  无线麦 · Meta Muse 联动 · 主题商店 · 语音助手 · 无损音乐 · AI 讲题 · 金融行情
 </p>
 
 <p align="center">
@@ -68,6 +68,8 @@ Muse 还能操作这块屏：在家里喊它，或者出门在外用手机 Muse 
 - 它在后台做事时，屏幕上显示「后台执行中」，可以随时点「确认」「继续」「取消」「查看进度」
 - 做完会把结果念出来；需要细看的，会发一张卡片到屏幕上：重要的数字放大，链接变成二维码，手机一扫就能打开
 - 想多聊几句，点右上角的电话就能直接通话，音乐自动调小，挂断后恢复
+
+多台屏配对同一个 Muse 账号时，可以给每台屏[单独开日常对话](docs/USER_GUIDE.md#muse-本机专属会话)。在同一台屏上打字、语音提问和打电话，都能接着刚才的话题聊。固定汇报单独发送，可在日常对话里追问。默认仍用主会话。
 
 ### 用遥控器跟 Muse 说
 
@@ -143,21 +145,31 @@ Muse 还能操作这块屏：在家里喊它，或者出门在外用手机 Muse 
 
 ## 主题商店
 
-四套桌面主题，在网页后台的「主题商店」里点一下就能换上，几秒生效，不用重启。
+五套桌面主题，在网页后台的「主题商店」里点一下就能换上，几秒生效，不用重启。这是其中的「窗景」：
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/theme-store-dark.webp">
-    <img src="docs/images/theme-store-light.webp" alt="网页后台的主题商店：电脑上是经典桌面、画报、小伙伴三套主题的横屏和竖屏效果，手机上是光谱主题的详情和「换上这个主题」按钮" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/vista-dark.webp">
+    <img src="docs/images/vista-light.webp" alt="窗景主题：横屏是清晨的湖和远山，竖屏是晴天的雪山；大字的时间、天气、倒数日、留言、音乐和底栏都放在风景上" width="100%">
   </picture>
 </p>
 
 - **经典桌面**：时间、天气、日历、音乐和底栏都在一页上
+- **窗景**：一张安静的风景照铺满屏幕，跟着天气和早晚自己换；天气、音乐、讲题、设置这些页面也一起换上
 - **画报**：照片铺满屏幕，点一下才浮出日历、音乐和底栏；没有照片时，换成跟着天气变的风景
 - **小伙伴**：会动的小球「球球」，叫小智时睁大眼睛听，回答时嘴巴跟着动
 - **光谱**：光环跟着正在放的歌起伏；点光环沉浸听歌，左右滑切歌，上下滑调音量
 
-换上之前，可以先看横屏、竖屏、深色、浅色四种样子。每套主题的底栏图标都能自己排顺序，用不到的可以关掉。[详细说明](docs/USER_GUIDE.md#换桌面主题)
+换上之前，可以先看横屏、竖屏、深色、浅色四种样子：
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/theme-store-dark.webp">
+    <img src="docs/images/theme-store-light.webp" alt="网页后台的主题商店：电脑上是经典桌面、窗景、画报三套主题的横屏和竖屏效果，手机上是窗景主题的详情和「换上这个主题」按钮" width="100%">
+  </picture>
+</p>
+
+底栏图标能自己排顺序，用不到的可以关掉；五套主题共用一套底栏，换主题不用重排。[详细说明](docs/USER_GUIDE.md#换桌面主题)
 
 ## 其他功能
 
@@ -180,6 +192,7 @@ Muse 还能操作这块屏：在家里喊它，或者出门在外用手机 Muse 
 </p>
 
 - 唤醒词可以自己起，在屏幕上试喊一声就知道灵不灵
+- 灵敏度分三档：平时用「默认」，电视常开选「防误醒」，离得远或者说话轻选「高灵敏」
 - 时间、天气、闹钟这类问题由设备直接回答，不经过大模型，也不花钱
 
 ### 桌面主页
@@ -193,7 +206,7 @@ Muse 还能操作这块屏：在家里喊它，或者出门在外用手机 Muse 
   </picture>
 </p>
 
-- 想换个样子？[主题商店](#主题商店)里还有画报、小伙伴和光谱三套主题
+- 想换个样子？[主题商店](#主题商店)里还有窗景、画报、小伙伴和光谱四套主题
 
 ### 音乐
 
@@ -223,6 +236,21 @@ NAS 里的无损音乐、QQ 音乐和电台，都在一个播放器里。
 - 手机扫码传作业照片，或者接一台高拍仪，停笔几秒它就检查整页
 - 做错的题自动收进错题本，到时间提醒复习
 
+### 金融行情
+
+A股、港股、美股、期货、黄金和汇率，在一块屏上看，交易时段最快约 3 秒刷新一次。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/market-dark.webp">
+    <img src="docs/images/market-light.webp" alt="金融行情：横屏左边是上证指数的分时走势，右边是自选列表；竖屏是大盘页，有常看的指数、涨跌家数、成交额和行业板块" width="100%">
+  </picture>
+</p>
+
+- 自选最多放 64 个，打名称、拼音首字母或代码就能加；大盘页还有涨跌家数、成交额和行业板块
+- 一家数据源断了，自动换下一家；也能设成屏保，屏幕闲着时显示走势
+- 默认关闭，在网页后台「设置 → 功能开关」里打开。报价可能延迟，仅供参考，不构成投资建议。[详细说明](docs/USER_GUIDE.md#金融行情)
+
 ### 还有这些
 
 - **工具箱**：科学计算器、英语词典、课程表和汇率换算
@@ -230,7 +258,7 @@ NAS 里的无损音乐、QQ 音乐和电台，都在一个播放器里。
 - **专注和睡眠**：番茄钟配 12 种环境声；助眠声音慢慢变小，早上慢慢亮屏叫醒你
 - **世界时钟和屏保**：各地的时间和天气一屏看清；大时钟、翻页时钟和纯黑屏保
 - **电子相框**：在网页后台上传照片，或者跟随一个 Immich 相册；选它做屏保，屏幕闲着时就轮流放照片
-- **服务器看板**：填上哪吒 v1 面板的地址，所有服务器的负载和流量自动列出来
+- **服务器看板**：用哪吒面板看负载和流量，用 Uptime Kuma 看服务可用率、延迟和证书到期时间。可单独启用或左右切换
 - **视频通话**：手机打开网页，就能和家里的屏幕通话
 - **功能开关**：每个功能都能单独关掉，省下内存
 
@@ -266,10 +294,12 @@ sudo reboot                             # 重启后生效
 5. 想用小米遥控器说话，照着上面的[三步连上](#三步连上)做
 6. 缺组件时，到「设置 → 系统更新」看「组件」：系统依赖缺了点「补齐」，Clash、Muse、离线看图没装的点「安装」
 
+不知道某一项在哪，就在后台「设置」的最上面搜，打平时说的话就行，比如「叫不醒」「太亮」：
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/web-admin-dark.webp">
-    <img src="docs/images/web-admin-light.webp" alt="网页后台的设置：电脑上左边是一列设置、右边是大模型，手机上先看到整张设置列表" width="100%">
+    <img src="docs/images/web-admin-light.webp" alt="网页后台的设置：电脑上搜「叫不醒」，直接跳到唤醒灵敏度的三档；手机上搜「音乐」，列出所有相关的设置" width="100%">
   </picture>
 </p>
 
@@ -337,6 +367,19 @@ sudo reboot                             # 重启后生效
 </details>
 
 <details>
+<summary><b>叫不醒，或者老是自己醒，怎么办？</b></summary>
+
+先看看机身上的麦克风开关有没有关着。再到屏幕的「设置 → 小智」，或者网页后台的「设置 → 唤醒与对话」，换一档「灵敏度」：
+
+- 离得远或者说话轻，叫不醒：选「高灵敏」
+- 电视常开，老是自己醒：选「防误醒」
+- 其他时候用「默认」
+
+换好后，在屏幕上点「试喊检测」，18 秒内喊一声，就知道灵不灵。
+
+</details>
+
+<details>
 <summary><b>DNS 或代理填错了，会不会连不上设备？</b></summary>
 
 不会。保存前可以先测试；保存后如果网络不通，会自动恢复成原来的设置。家里局域网的地址始终直连，不走代理。
@@ -358,6 +401,10 @@ AirPlay 的开关在屏幕上的「设置 → 声音」，网页后台在「设�
 - 列表里没有这台设备：先打开这个开关；手机和设备要连同一个 Wi-Fi，不要用访客网络。
 - 点了投屏一直黑屏：iOS 27 起，有的 iPhone 要求接收端支持 H.265。设备发现后会自动切换，在手机上再点一次「屏幕镜像」就行。
 - 横屏投屏画面被拉宽：v2.0 已经修好，更新到最新版就行。
+- M8 和 M10 的「屏幕镜像」和音频列表中，每台设备各有一个同名入口。Mac 横放投屏时选「扩展显示器」和 **1280 × 800**，最高支持 60 Hz。直接镜像其他宽高比的屏幕可能有黑边。长屏 iPhone 与设备同时竖放时画面会等比放大，略裁上下边缘。切换发送端前先停止当前镜像。组件不兼容时自动恢复普通和 **Mac HD** 两个入口。
+- 同一局域网内的其他兼容设备也能连接高清入口。建议在可信网络中使用。关闭 AirPlay 会同时关闭两个入口。
+- 同时连接过多台屏幕时，在 Mac 的「控制中心 → 屏幕镜像」里逐台取消勾选。切换到另一台时，上一台可能仍在接收画面。
+- 从 Mac 投屏，声音也跟着过来了：在 Mac 的「控制中心 → 声音」里选回 Mac 的扬声器，画面照常投。
 
 </details>
 
@@ -372,9 +419,10 @@ AirPlay 的开关在屏幕上的「设置 → 声音」，网页后台在「设�
 ## 致谢与许可
 
 - **上游项目**：[`justhalfbit/thinksmart-ubuntu-image`](https://github.com/justhalfbit/thinksmart-ubuntu-image)、[`rickx/ubuntu-thinksmart`](https://github.com/rickx/ubuntu-thinksmart)、[`xiaozhi-esp32-server`](https://github.com/xinnan-tech/xiaozhi-esp32-server)、[`Sherpa-ONNX`](https://github.com/k2-fsa/sherpa-onnx)、[`UxPlay`](https://github.com/FDH2/UxPlay)
-- **贡献者**：[swizardlv](https://github.com/swizardlv) 带来了世界时钟、飞牛音乐和 SMB 共享的最初版本，[linysky](https://github.com/linysky) 找到并修复了插件中心和在线更新的问题，[khao1110](https://github.com/khao1110) 提了很多有用的建议，还查清了大屏突然黑一下的原因，[fly2fire](https://github.com/fly2fire) 带来了 Immich 相册的最初版本
+- **贡献者**：[swizardlv](https://github.com/swizardlv) 带来了世界时钟、飞牛音乐和 SMB 共享的最初版本，[linysky](https://github.com/linysky) 找到并修复了插件中心和在线更新的问题，[khao1110](https://github.com/khao1110) 提了很多有用的建议，还查清了大屏突然黑一下的原因，[fly2fire](https://github.com/fly2fire) 带来了 Immich 相册的最初版本，[morecrazyang](https://github.com/morecrazyang) 找到了连 Wi-Fi、Muse 通话和 Mac 投屏的几个问题，还给出了改法
+- **提建议、报问题**：[thejimkeen](https://github.com/thejimkeen) 建议接入 Uptime Kuma 和增加行情看板，[wenxin1221-design](https://github.com/wenxin1221-design) 建议收起过长的模型列表，还发现声音连不上时屏幕上没有回答，[irol765](https://github.com/irol765) 发现屏保相框两边发黑，[wanjq1991](https://github.com/wanjq1991) 建议加上亮屏记录，还查到了搜不到 Wi-Fi 的原因
 - **开源协议**：[GPL-3.0](LICENSE)。[`device/prebuilt/arm64/`](device/prebuilt/arm64/) 里的驱动和底层组件按各自上游的许可分发，见[说明](device/prebuilt/arm64/README.md)
 
 觉得有用的话，欢迎点个 Star；遇到问题请到 [Issues](https://github.com/fubin0478/thinksmart-view/issues) 告诉我们。
 
-<sub>截图都是真实界面，里面的对话、人名、歌曲和服务器是演示内容。</sub>
+<sub>截图都是真实界面，里面的对话、人名、歌曲和服务器是演示内容，行情是 2026 年 12 月 25 日收盘后的数据。窗景图里的照片由 Michal Klajban、Isiwal、Roy Egloff（CC BY-SA 4.0）和 Kenny Muir（CC BY 2.0）拍摄，裁剪并调了明暗，图片按各自原来的许可发布，[出处在这里](device/home/web/vista/CREDITS.md)。</sub>

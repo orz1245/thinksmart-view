@@ -41,14 +41,14 @@ class WeatherDetailTests(unittest.IsolatedAsyncioTestCase):
                 q = (params or {}).get('location', '北京')
                 return {'code': '200', 'location': [geo_db[q]]}
             loc_id = (params or {}).get('location', '101010100')
-            if path == '/v7/weather/now':
+            if path == 'forecast:current':
                 return {'code': '200', 'now': {'obsTime': '2026-11-13T00:35+08:00', 'temp': temp_by_id.get(loc_id, '0'), 'feelsLike': '-4', 'icon': '150', 'text': '晴', 'windDir': '东北风', 'windScale': '2', 'windSpeed': '6', 'humidity': '62', 'precip': '0.0', 'pressure': '902', 'vis': '19', 'cloud': '0', 'dew': '-8'}}
-            if path == '/v7/weather/7d':
+            if path == 'forecast:daily7':
                 return {'code': '200', 'daily': [
                     {'fxDate': f'2026-11-{13+i:02d}', 'tempMax': '12', 'tempMin': '-2', 'textDay': '晴', 'iconDay': '100', 'textNight': '多云', 'iconNight': '151', 'sunrise': '07:17', 'sunset': '17:16', 'moonrise': '11:05', 'moonset': '19:52', 'moonPhase': '蛾眉月', 'uvIndex': '3', 'humidity': '38', 'vis': '25', 'precip': '0.0', 'windDirDay': '西南风', 'windScaleDay': '1-3', 'windDirNight': '东风', 'windScaleNight': '1-3'}
                     for i in range(7)
                 ]}
-            if path == '/v7/weather/24h':
+            if path == 'forecast:hourly':
                 return {'code': '200', 'hourly': [
                     {'fxTime': f'2026-11-13T{h:02d}:00+08:00', 'temp': str(h - 3), 'icon': '150', 'text': '晴', 'pop': '0', 'windDir': '东北风', 'windScale': '1-3'}
                     for h in range(24)
@@ -230,7 +230,12 @@ class WeatherDetailTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(data.get('ok'))
                     self.assertEqual(data.get('city'), city)
                     self.assertEqual(data.get('cities'), live_cities)
-                    self.assertEqual(len(data.get('hourly') or []), 24)
+                    periods = data.get('hourly') or []
+                    interval = 10800 if data.get('source') == 'seven_timer' else 3600
+                    self.assertEqual(len(periods), 86400 // interval)
+                    if interval == 10800:
+                        self.assertTrue(all(h.get('interval') == interval for h in periods))
+                        self.assertTrue(all(b['ts'] - a['ts'] == interval for a, b in zip(periods, periods[1:])))
                     self.assertEqual(len(data.get('daily') or []), 7)
                 async with sess.get(u, headers={'Host': '127.0.0.1:8095', 'If-None-Match': etag}) as r304:
                     self.assertEqual(r304.status, 304)

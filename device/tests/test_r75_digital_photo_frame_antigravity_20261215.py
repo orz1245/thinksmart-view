@@ -50,6 +50,12 @@ IS_REPO = (DEV_DIR / 'home' / 'thinksmart-home.py').is_file()
 SYS_BIN = (DEV_DIR / 'system' / 'bin') if IS_REPO else Path('/usr/local/bin')
 HOME_PY = (DEV_DIR / 'home' / 'thinksmart-home.py') if IS_REPO else Path('/usr/local/bin/thinksmart-home.py')
 HOME_HTML = (DEV_DIR / 'home' / 'web' / 'index.html') if IS_REPO else Path('/usr/local/share/thinksmart-home/index.html')
+
+def frame_source():
+    return '\n'.join((HOME_HTML.parent / f).read_text('utf-8') for f in
+                     ('index.html', 'photo_core.js', 'photo_frame.js', 'photo_frame.css'))
+
+
 HOME_APPS = (DEV_DIR / 'home' / 'web' / 'apps.json') if IS_REPO else Path('/usr/local/share/thinksmart-home/apps.json')
 ADMIN_PY = (DEV_DIR / 'admin' / 'thinksmart-admin.py') if IS_REPO else Path('/usr/local/bin/thinksmart-admin.py')
 ADMIN_HTML = (DEV_DIR / 'admin' / 'web' / 'index.html') if IS_REPO else Path('/usr/local/share/thinksmart-admin/index.html')
@@ -59,6 +65,8 @@ CLIENT_ROOT = (
     else (Path('/opt/thinksmart/client/1.0.0-self') if Path('/opt/thinksmart/client/1.0.0-self').is_dir()
           else Path('/opt/thinksmart/client/current'))
 )
+
+os.environ.setdefault('THINKSMART_PHOTOS_MIN_FREE_BYTES', str(32 << 20))      # /tmp is 128 MB on the 10-inch screen
 
 for _p in (str(SYS_BIN), str(CLIENT_ROOT)):
     if _p not in sys.path:
@@ -380,7 +388,7 @@ class PhotoFrameIntegrationContracts(unittest.TestCase):
         adm_css = '\n'.join(re.findall(r'<style[^>]*>(.*?)</style>', adm_html, re.S))
         self.assertEqual(re.findall(r'\d+\.\d+px', adm_css), [])
 
-        home_html = HOME_HTML.read_text(encoding='utf-8')
+        home_html = frame_source()
         for mk in ('id="photoFramePage"', 'id="pfStage" data-own-drag="1"', 'function openPhotoFrame()', 'function handlePhotoStateSync(', '/api/home/photos', '/api/home/photos/prefetch', 'pfRebuildFutureSlides', 'lastTouchAt', "const photo = typeof pfOpen === 'function' && pfOpen();", 'body.no-photos .app[data-app="photos"]', "if (a.id === 'photos' && !pluginOn('photos')) return;"):
             self.assertIn(mk, home_html)
         pf_stage_idx = home_html.index("const page = $('photoFramePage'), stage = $('pfStage');")
@@ -558,7 +566,7 @@ class PhotoFrameIntegrationContracts(unittest.TestCase):
             self.assertEqual(saved[pid]['taken_at'], '2025-05-20')
 
         # 3. Frontend playback timeout, GC-rooted preload, canvas cleanup, watchdog, and CSS grid collage contracts
-        home_html = HOME_HTML.read_text(encoding='utf-8')
+        home_html = frame_source()
         for mk in (
             'grid-template-columns: minmax(0, 1fr) minmax(0, 1fr)',
             'pfInflightImgs',
@@ -645,7 +653,7 @@ class PhotoFrameIntegrationContracts(unittest.TestCase):
         self.assertFalse(ph._bg_nas_backoff_active())
 
         # 7. Round-2 frontend/screensaver/admin reliability markers
-        home_html = HOME_HTML.read_text(encoding='utf-8')
+        home_html = frame_source()
         for mk in (
             'pfAbortInflight',
             'pfFetching',
